@@ -38,7 +38,11 @@ fn index_of(list, value) -> Num {
     return found;
 }
 
-fn is_digit(c: Text) -> Bool {
+// Text version of the digit test. The front end has its own
+// `is_digit(code: Num)` for character codes; distinct names keep the linker
+// from dropping one of them as a duplicate, which would leave the backend
+// calling the wrong overload with a tagged string pointer.
+fn is_digit_text(c: Text) -> Bool {
     if c < "0" {
         return false;
     }
@@ -57,7 +61,7 @@ fn looks_numeric(text: Text) -> Bool {
     let i = 0;
     while i < LEN(text) {
         let c = CHAR_AT(text, i);
-        if is_digit(c) {
+        if is_digit_text(c) {
             digits = digits + 1;
         } else {
             if c != "." {
@@ -107,7 +111,7 @@ fn is_ident_char(c: Text) -> Bool {
     if LEN(c) == 0 {
         return false;
     }
-    if is_digit(c) {
+    if is_digit_text(c) {
         return true;
     }
     if c == "_" {
@@ -1739,6 +1743,29 @@ fn runtime_lines() -> Array {
         "  xor eax, eax",
         "  ret",
         "",
+        "null_str_cmp:",
+        "  and rdi, qword ptr [rip + .Lmask]",
+        "  and rsi, qword ptr [rip + .Lmask]",
+        "  xor rcx, rcx",
+        ".Lscmp_loop:",
+        "  movzx eax, byte ptr [rdi + rcx]",
+        "  movzx edx, byte ptr [rsi + rcx]",
+        "  cmp eax, edx",
+        "  jne .Lscmp_diff",
+        "  cmp eax, 0",
+        "  je .Lscmp_same",
+        "  add rcx, 1",
+        "  jmp .Lscmp_loop",
+        ".Lscmp_diff:",
+        "  mov rax, -1",
+        "  jb .Lscmp_done",
+        "  mov rax, 1",
+        "  ret",
+        ".Lscmp_same:",
+        "  xor eax, eax",
+        ".Lscmp_done:",
+        "  ret",
+        "",
         "null_truthy:",
         "  mov rax, rdi",
         "  shr rax, 62",
@@ -2317,7 +2344,7 @@ fn runtime_lines() -> Array {
         "  mov qword ptr [rsp + 24], 0",
         "  lea rdi, [rip + .Lsh]",
         "  mov rsi, rsp",
-        "  xor edx, edx",
+        "  mov rdx, qword ptr [rip + .Lenviron]",
         "  mov eax, 59",
         "  syscall",
         "  mov eax, 60",
@@ -3240,6 +3267,7 @@ fn compile(rows) -> Array {
         "  movsxd rax, edi",
         "  mov qword ptr [rip + .Largc], rax",
         "  mov qword ptr [rip + .Largv], rsi",
+        "  mov qword ptr [rip + .Lenviron], rdx",
     ];
     let report = [];
 
@@ -3636,13 +3664,13 @@ fn compile(rows) -> Array {
             }
 
             if op == 20 {
-                out = cat(out, cmp_sequence("setg", sp));
+                out = cat(out, order_sequence("setg", types, sp));
                 types = drop_last(types);
                 types = set_top(types, "bool");
                 sp = sp - 1;
             }
             if op == 21 {
-                out = cat(out, cmp_sequence("setl", sp));
+                out = cat(out, order_sequence("setl", types, sp));
                 types = drop_last(types);
                 types = set_top(types, "bool");
                 sp = sp - 1;
@@ -3718,13 +3746,13 @@ fn compile(rows) -> Array {
                 }
             }
             if op == 24 {
-                out = cat(out, cmp_sequence("setge", sp));
+                out = cat(out, order_sequence("setge", types, sp));
                 types = drop_last(types);
                 types = set_top(types, "bool");
                 sp = sp - 1;
             }
             if op == 25 {
-                out = cat(out, cmp_sequence("setle", sp));
+                out = cat(out, order_sequence("setle", types, sp));
                 types = drop_last(types);
                 types = set_top(types, "bool");
                 sp = sp - 1;
@@ -4120,6 +4148,7 @@ fn compile(rows) -> Array {
                     // than reading past argv.
                     builtin = true;
                     out = APPEND(out, "  mov rcx, qword ptr [rbp - " + TO_STRING(4096 + base * 8) + "]");
+                    out = APPEND(out, "  and rcx, qword ptr [rip + .Lmask]");
                     out = APPEND(out, "  xor eax, eax");
                     out = APPEND(out, "  cmp rcx, qword ptr [rip + .Largc]");
                     out = APPEND(out, "  jae .Largnone_" + TO_STRING(i));
@@ -4647,6 +4676,7 @@ fn compile(rows) -> Array {
     out = APPEND(out, ".align 8");
     out = APPEND(out, ".Largc: .quad 0");
     out = APPEND(out, ".Largv: .quad 0");
+    out = APPEND(out, ".Lenviron: .quad 0");
     out = APPEND(out, ".section .rodata");
     out = APPEND(out, ".Lnotnull: .ascii \"NOT NULL ASSERTION FAILED!!\\n\"");
     out = APPEND(out, ".Ltrue: .asciz \"true\"");
@@ -4759,6 +4789,32 @@ fn logic_sequence(kind: Text, types, sp: Num) -> Array {
         "  mov rdx, rax",
         "  mov rax, qword ptr [rbp - " + TO_STRING(a) + "]",
         right,
+        "  movzx rax, al",
+        "  mov qword ptr [rbp - " + TO_STRING(a) + "], rax",
+    ];
+}
+
+// Ordering comparison. Strings compare lexicographically (that is what the VM
+// does, and what the lexer's character classification depends on); every other
+// operand compares as a plain integer.
+fn order_sequence(kind: Text, types, sp: Num) -> Array {
+    if str_pair(types) {
+        return str_cmp_sequence(kind, sp);
+    }
+    return cmp_sequence(kind, sp);
+}
+
+// Strings are tagged pointers, so a raw compare would order them by address.
+// null_str_cmp masks the tag and returns -1/0/1 for byte-wise order.
+fn str_cmp_sequence(kind: Text, sp: Num) -> Array {
+    let a = 4096 + (sp - 2) * 8;
+    let b = 4096 + (sp - 1) * 8;
+    return [
+        "  mov rdi, qword ptr [rbp - " + TO_STRING(a) + "]",
+        "  mov rsi, qword ptr [rbp - " + TO_STRING(b) + "]",
+        "  call null_str_cmp",
+        "  cmp rax, 0",
+        "  " + kind + " al",
         "  movzx rax, al",
         "  mov qword ptr [rbp - " + TO_STRING(a) + "], rax",
     ];
