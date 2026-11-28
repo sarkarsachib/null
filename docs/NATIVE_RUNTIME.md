@@ -105,16 +105,16 @@ byte (`cmp byte ptr [rdi + rax], 0`). There is no cached length, so every
 
 ## Runtime entry points
 
-34 `null_*` labels. Grouped:
+37 `null_*` labels. Grouped:
 
 **Dynamic dispatch (type-generic IR opcodes)**
 
 `null_dyn_add`, `null_dyn_eq`, `null_dyn_index`, `null_dyn_len`,
 `null_dyn_print`, `null_dyn_to_string`, `null_truthy`
 
-**Strings (12)**
+**Strings (13)**
 
-`null_str_len`, `null_str_eq`, `null_str_concat`, `null_str_dup`,
+`null_str_len`, `null_str_eq`, `null_str_cmp`, `null_str_concat`, `null_str_dup`,
 `null_str_find`, `null_str_substr`, `null_str_split`, `null_str_join`,
 `null_str_char_at`, `null_str_ord`, `null_str_to_number`
 
@@ -130,6 +130,12 @@ byte (`cmp byte ptr [rdi + rax], 0`). There is no cached length, so every
 
 `null_read_file`, `null_write_file`, `null_file_exists`
 
+**Process (1)**
+
+`null_shell` — `fork` + `execve("/bin/sh", "-c")` + `waitpid`, returning the
+child's exit status. This is how the self-hosted driver runs `cc` without
+leaving Null.
+
 Opcode 35 `LIST_FILES` is defined in `bootstrap/ir.null` but has **no** runtime
 entry point, so directory listing is not implemented.
 
@@ -141,8 +147,10 @@ entry point, so directory listing is not implemented.
 
 `null_panic_oob`, `null_unsupported`, `null_panic_divzero`
 
-Note there is **no** `null_str_compare`, no map/hash function, no float
-arithmetic, and no allocation-free path.
+Note there is no map/hash function, no float arithmetic, and no allocation-free
+path. Ordering comparisons are covered by `null_str_cmp`, which masks the tag and
+returns -1/0/1 byte-wise; opcodes 20/21/24/25 call it when both operands are
+strings, so a raw tagged pointer is never fed to `cmp`.
 
 ## Failure behavior
 
@@ -247,6 +255,8 @@ Each of these was compiled through `emitter.null` → `native.null` → `cc -O0`
 | `for v in nums` summing | `10` |
 | `fib(15)` | `610` |
 | `let a: Num = 4` | correct |
+| `println("7" < "9"); println(CHAR_AT("7",0) < "9")` | `true`, `true` |
+| `println(1 + 2)` through the self-hosted driver | `3` |
 
 The strongest evidence is the native fixed point: the backend lowers its own
 source with zero `FALLBACK` rows, and the resulting binary reproduces the Python
@@ -270,6 +280,8 @@ lowering). See [`BOOTSTRAP.md`](BOOTSTRAP.md).
 ## Requirements to run the backend
 
 - A POSIX system with `cc` (assembler + linker) and an x86-64 CPU.
+- Nothing else: `bash bench/native_bootstrap.sh` builds the driver from the
+  committed `bootstrap/nulldriver-seed` with no Python on the machine.
 - `AVX2` for the SIMD opcodes. Note `bench/results/latest.md` records
   `avx512f` as available, but `commit c2f4c33` says the backend deliberately
   keeps `SIMD_MUL` inside AVX2 rather than AVX512DQ — so AVX2 is the requirement,
