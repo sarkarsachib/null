@@ -13,8 +13,7 @@ decisions), 1.3 (type system) and the source locations of 1.4 remain.
 
 The compiler is real: it self-hosts and produces a native binary that reproduces
 its own IR byte for byte. It is also **not yet a usable language**: the standard
-library is Python, the syntax is a Rust/Python clone, `match` and floats are
-broken, and 57 tests fail.
+library is Python, the syntax is a Rust/Python clone, and 57 tests fail.
 
 | Question | Answer | Evidence |
 | --- | --- | --- |
@@ -206,8 +205,8 @@ exits 3, and division by zero prints `DIVISION BY ZERO!!!` and exits 5.
 | tests (`test_*.py`) | 55 | — |
 | `src/null_system/lib/` (the real stdlib) | 12 | 1,328 |
 
-Bootstrap stages: `nulldriver.null` 7,939; `native.null` 4,958; `nullc.null`
-4,020; `emitter.null` 3,185; `parser.null` 2,286; `vm.null` 959; `ir.null` 311;
+Bootstrap stages: `nulldriver.null` 8,005; `native.null` 5,028; `nullc.null`
+4,021; `emitter.null` 3,185; `parser.null` 2,286; `vm.null` 959; `ir.null` 311;
 `lexer.null` 256; `link_driver.null` 152; `link.null` 135; `input.null` 7.
 
 ## What is missing or broken
@@ -223,11 +222,12 @@ Summary, ordered by severity:
    — there is no comparison and no conditional jump, so the first arm always runs
    and the arm labels are never targeted. The Python VM prints `one` *and* `two`,
    because arms are not exclusive either.
-2. **Floats are broken in the bootstrap front end.** `let x = 3.5; println(x);`
-   lexes as `IR 1 3 scalar` + `IR 70 get_member field=5`, reports
-   `FALLBACK 70 unknown-call-get_member`, and the binary prints
-   `UNSUPPORTED OP!!` with exit 4. The Python VM prints `3.5` correctly, so the
-   two paths disagree.
+2. **Float ordering compares raw bits.** Float literals and `+ - * /` now lower
+   (`1.5 + 2` → `3.5`, `5.0 / 2.0` → `2.5`), but opcodes 20/21/24/25 still send
+   two doubles to integer `cmp`. `println((0.0 - 1.5) < (0.0 - 2.5))` prints
+   `true`, and `-0.0 == 0.0` is false. Equality of non-negative values happens to
+   be right because equal doubles have equal bits. Opcode 101 `FAST_ADD_FLOAT`
+   is also still a stub, even though checked float add (10) is lowered.
 3. ~~**`AST_TO_SUPERBIT_TABLE` stores strings, not opcodes.**~~ — fixed in
    Phase 2. `src/null_system/superbit/emitter.py` maps to `SuperBitOpCode`
    members, so `to_bytes()` returns bytes instead of raising
@@ -361,6 +361,7 @@ are build artifacts and must not be committed.
    the super-bit encode path serializes again.
 3. Fix `match` lowering in `bootstrap/emitter.null`; it is a correctness bug in
    both backends and any test written against `match` today asserts wrong behavior.
-4. Fix float lexing in the bootstrap front end, or remove floats from the
-   advertised surface until the backend lowers them.
+4. Special-case floats in opcodes 20/21/24/25 (`ucomisd`, unordered and
+   signed-zero handling) and lower `FAST_ADD_FLOAT` (101); float comparison is
+   currently raw-bit.
 5. Freeze the `NullCallContext` signature so the ML/KG integration tests can run.

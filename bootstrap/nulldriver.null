@@ -3415,7 +3415,7 @@ fn emit_tree(out, tree, dest: Num, vofs: Num) -> Array {
     return o;
 }
 
-fn fast_rem_branch(rows, i, regs, slot_names) -> Array {
+fn fast_rem_branch(rows, i, regs, slot_names, var_types) -> Array {
     // The front end emits the minuend first: LOAD x; LOAD x; LOAD k; DIV; ...
     // Match the longer window when that pair is present and report the span.
     let base = i;
@@ -3466,6 +3466,9 @@ fn fast_rem_branch(rows, i, regs, slot_names) -> Array {
     if ra == "" {
         return [];
     }
+    if is_float_var(r0[2], var_types, slot_names) {
+        return [];
+    }
     return ["  test " + ra + ", " + TO_STRING(k - 1), "  jne .L" + r8[2], TO_STRING(span)];
 }
 
@@ -3483,7 +3486,7 @@ fn is_pow2(k: Num) -> Bool {
     return true;
 }
 
-fn fast_mul_add(rows, i, regs, slot_names) -> Array {
+fn fast_mul_add(rows, i, regs, slot_names, var_types) -> Array {
     if i + 5 >= LEN(rows) {
         return [];
     }
@@ -3521,10 +3524,19 @@ fn fast_mul_add(rows, i, regs, slot_names) -> Array {
     if r0[2] != r5[2] {
         return [];
     }
+    if is_float_var(r0[2], var_types, slot_names) {
+        return [];
+    }
+    if is_float_var(r1[2], var_types, slot_names) {
+        return [];
+    }
+    if is_float_var(r2[2], var_types, slot_names) {
+        return [];
+    }
     return ["  mov rax, " + ra, "  imul rax, " + rb, "  add " + rc + ", rax"];
 }
 
-fn fast_mod_branch(rows, i, regs, slot_names) -> Array {
+fn fast_mod_branch(rows, i, regs, slot_names, var_types) -> Array {
     if i + 5 >= LEN(rows) {
         return [];
     }
@@ -3565,6 +3577,9 @@ fn fast_mod_branch(rows, i, regs, slot_names) -> Array {
     if ra == "" {
         return [];
     }
+    if is_float_var(r0[2], var_types, slot_names) {
+        return [];
+    }
     if looks_numeric(r1[2]) == false {
         return [];
     }
@@ -3575,7 +3590,7 @@ fn fast_mod_branch(rows, i, regs, slot_names) -> Array {
     return ["  test " + ra + ", " + TO_STRING(k - 1), "  jne .L" + r5[2]];
 }
 
-fn fast_partial(rows, i, regs, slot_names, sp) -> Array {
+fn fast_partial(rows, i, regs, slot_names, sp, var_types) -> Array {
     if i + 2 >= LEN(rows) {
         return [];
     }
@@ -3596,10 +3611,16 @@ fn fast_partial(rows, i, regs, slot_names, sp) -> Array {
     if mnem == "" {
         return [];
     }
+    if is_float_var(r0[2], var_types, slot_names) {
+        return [];
+    }
     let off = TO_STRING(4096 + sp * 8);
     if r1[1] == 2 {
         let rb = reg_of(r1[2], regs, slot_names);
         if rb == "" {
+            return [];
+        }
+        if is_float_var(r1[2], var_types, slot_names) {
             return [];
         }
         return ["  mov rax, " + ra, "  " + mnem + " rax, " + rb, "  mov qword ptr [rbp - " + off + "], rax"];
@@ -3665,6 +3686,14 @@ fn is_float_row(row) -> Bool {
     return false;
 }
 
+fn is_float_var(name, var_types, slot_names) -> Bool {
+    let idx = index_of(slot_names, name);
+    if idx < LEN(var_types) {
+        return var_types[idx] == "float";
+    }
+    return false;
+}
+
 fn bin_mnemonic(op: Num) -> Text {
     if op == 100 {
         return "add";
@@ -3681,7 +3710,7 @@ fn bin_mnemonic(op: Num) -> Text {
     return "";
 }
 
-fn fast_pattern(rows, i, regs, slot_names) -> Array {
+fn fast_pattern(rows, i, regs, slot_names, var_types) -> Array {
     if i + 3 >= LEN(rows) {
         return [];
     }
@@ -3737,6 +3766,9 @@ fn fast_pattern(rows, i, regs, slot_names) -> Array {
     if mnem == "" {
         return [];
     }
+    if is_float_var(r0[2], var_types, slot_names) {
+        return [];
+    }
     if r3[1] != 3 {
         return [];
     }
@@ -3747,6 +3779,9 @@ fn fast_pattern(rows, i, regs, slot_names) -> Array {
     if r1[1] == 2 {
         let rb = reg_of(r1[2], regs, slot_names);
         if rb == "" {
+            return [];
+        }
+        if is_float_var(r1[2], var_types, slot_names) {
             return [];
         }
         if rc == ra {
@@ -3854,6 +3889,33 @@ fn has_float(types, sp: Num) -> Bool {
         return true;
     }
     return false;
+}
+
+fn float_arith_sequence(mnem: Text, types, sp: Num, rowid: Num) -> Array {
+    let a = 4096 + (sp - 2) * 8;
+    let b = 4096 + (sp - 1) * 8;
+    let out = [];
+    if type_at(types, sp - 2) == "float" {
+        out = APPEND(out, "  movsd xmm0, qword ptr [rbp - " + TO_STRING(a) + "]");
+    } else {
+        out = APPEND(out, "  mov rax, qword ptr [rbp - " + TO_STRING(a) + "]");
+        out = APPEND(out, "  cvtsi2sd xmm0, rax");
+    }
+    if type_at(types, sp - 1) == "float" {
+        out = APPEND(out, "  movsd xmm1, qword ptr [rbp - " + TO_STRING(b) + "]");
+    } else {
+        out = APPEND(out, "  mov rax, qword ptr [rbp - " + TO_STRING(b) + "]");
+        out = APPEND(out, "  cvtsi2sd xmm1, rax");
+    }
+    if mnem == "divsd" {
+        out = APPEND(out, "  xorpd xmm2, xmm2");
+        out = APPEND(out, "  ucomisd xmm1, xmm2");
+        out = APPEND(out, "  je .Ldivzero_" + TO_STRING(rowid));
+    }
+    out = APPEND(out, "  " + mnem + " xmm0, xmm1");
+    out = APPEND(out, "  movq rax, xmm0");
+    out = APPEND(out, "  mov qword ptr [rbp - " + TO_STRING(a) + "], rax");
+    return out;
 }
 
 fn op_is_lowered(op: Num) -> Bool {
@@ -6346,7 +6408,7 @@ fn compile(rows) -> Array {
             }
             out = APPEND(out, ".L" + row[1] + ":");
         } else {
-            let fastr = fast_rem_branch(rows, i, regs, slot_names);
+            let fastr = fast_rem_branch(rows, i, regs, slot_names, var_types);
             if LEN(fastr) > 0 {
                 out = APPEND(out, fastr[0]);
                 out = APPEND(out, fastr[1]);
@@ -6354,7 +6416,7 @@ fn compile(rows) -> Array {
                 i = i + TO_NUMBER(fastr[2]);
                 continue;
             }
-            let fastm = fast_mod_branch(rows, i, regs, slot_names);
+            let fastm = fast_mod_branch(rows, i, regs, slot_names, var_types);
             if LEN(fastm) > 0 {
                 out = APPEND(out, fastm[0]);
                 out = APPEND(out, fastm[1]);
@@ -6362,7 +6424,7 @@ fn compile(rows) -> Array {
                 i = i + 6;
                 continue;
             }
-            let fastf = fast_mul_add(rows, i, regs, slot_names);
+            let fastf = fast_mul_add(rows, i, regs, slot_names, var_types);
             if LEN(fastf) > 0 {
                 let q = 0;
                 while q < LEN(fastf) {
@@ -6373,10 +6435,10 @@ fn compile(rows) -> Array {
                 i = i + 6;
                 continue;
             }
-            let fast = fast_pattern(rows, i, regs, slot_names);
+            let fast = fast_pattern(rows, i, regs, slot_names, var_types);
             let fastx = [];
             if LEN(fast) == 0 {
-                fastx = fast_partial(rows, i, regs, slot_names, sp);
+                fastx = fast_partial(rows, i, regs, slot_names, sp, var_types);
             }
             if LEN(fastx) > 0 {
                 let g = 0;
@@ -6525,12 +6587,12 @@ fn compile(rows) -> Array {
 
             if op == 10 {
                 let add_any = false;
-                let add_float = has_float(types, sp);
-                if add_float {
-                    report = APPEND(report, "FALLBACK 10 float-arith-not-in-this-stage");
-                    out = APPEND(out, "  call null_unsupported");
+                if has_float(types, sp) {
+                    out = cat(out, float_arith_sequence("addsd", types, sp, i));
                     types = drop_last(types);
+                    types = set_top(types, "float");
                     sp = sp - 1;
+                    report = APPEND(report, "LOWERED 10 float-add");
                 } else {
                 if type_at(types, sp - 2) == "any" || type_at(types, sp - 1) == "any" {
                     add_any = true;
@@ -6576,10 +6638,11 @@ fn compile(rows) -> Array {
             }
             if op == 11 {
                 if has_float(types, sp) {
-                    report = APPEND(report, "FALLBACK 11 float-arith-not-in-this-stage");
-                    out = APPEND(out, "  call null_unsupported");
+                    out = cat(out, float_arith_sequence("subsd", types, sp, i));
                     types = drop_last(types);
+                    types = set_top(types, "float");
                     sp = sp - 1;
+                    report = APPEND(report, "LOWERED 11 float-sub");
                 } else {
                 out = APPEND(out, "  mov rax, qword ptr [rbp - " + TO_STRING(4096 + (sp - 1) * 8) + "]");
                 out = APPEND(out, "  sub qword ptr [rbp - " + TO_STRING(4096 + (sp - 2) * 8) + "], rax");
@@ -6589,10 +6652,11 @@ fn compile(rows) -> Array {
             }
             if op == 12 {
                 if has_float(types, sp) {
-                    report = APPEND(report, "FALLBACK 12 float-arith-not-in-this-stage");
-                    out = APPEND(out, "  call null_unsupported");
+                    out = cat(out, float_arith_sequence("mulsd", types, sp, i));
                     types = drop_last(types);
+                    types = set_top(types, "float");
                     sp = sp - 1;
+                    report = APPEND(report, "LOWERED 12 float-mul");
                 } else {
                 out = APPEND(out, "  mov rax, qword ptr [rbp - " + TO_STRING(4096 + (sp - 1) * 8) + "]");
                 out = APPEND(out, "  imul rax, qword ptr [rbp - " + TO_STRING(4096 + (sp - 2) * 8) + "]");
@@ -6603,10 +6667,11 @@ fn compile(rows) -> Array {
             }
             if op == 13 {
                 if has_float(types, sp) {
-                    report = APPEND(report, "FALLBACK 13 float-arith-not-in-this-stage");
-                    out = APPEND(out, "  call null_unsupported");
+                    out = cat(out, float_arith_sequence("divsd", types, sp, i));
                     types = drop_last(types);
+                    types = set_top(types, "float");
                     sp = sp - 1;
+                    report = APPEND(report, "LOWERED 13 float-div");
                 } else {
                 out = APPEND(out, "  mov rax, qword ptr [rbp - " + TO_STRING(4096 + (sp - 2) * 8) + "]");
                 out = APPEND(out, "  cmp qword ptr [rbp - " + TO_STRING(4096 + (sp - 1) * 8) + "], 0");

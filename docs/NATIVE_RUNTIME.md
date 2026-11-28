@@ -147,8 +147,10 @@ entry point, so directory listing is not implemented.
 
 `null_panic_oob`, `null_unsupported`, `null_panic_divzero`
 
-Note there is no map/hash function, no float arithmetic, and no allocation-free
-path. Ordering comparisons are covered by `null_str_cmp`, which masks the tag and
+Note there is no map/hash function and no allocation-free path. Float `+ - * /`
+(opcodes 10-13) lower to SSE2 (`addsd`, `subsd`, `mulsd`, `divsd`) with
+`cvtsi2sd` for an integer operand, and a zero divisor takes the same
+division-by-zero trap as integer `/`. Ordering comparisons are covered by `null_str_cmp`, which masks the tag and
 returns -1/0/1 byte-wise; opcodes 20/21/24/25 call it when both operands are
 strings, so a raw tagged pointer is never fed to `cmp`.
 
@@ -218,20 +220,31 @@ proves it — the safety of these two opcodes is asserted, not established.
 
 ## Fallback set
 
-Nine `FALLBACK` sites. These are honest but they mean the advertised surface is
-wider than the implementation:
+Fifteen `FALLBACK` sites. These are honest but they mean the advertised surface
+is wider than the implementation:
 
 | Opcode | Reason | Line |
 | --- | --- | --- |
-| 70 | `concat-string-runtime-not-in-this-stage` | 3730 |
-| 70 | `range-object-not-in-this-stage` | 3735 |
-| 70 | `filter-lambda-capture-not-in-this-stage` | 3740 |
-| 70 | `map-lambda-capture-not-in-this-stage` | 3745 |
-| 70 | `unknown-call-<name>` | 3751 |
-| 101 | `fast-add-float-float64-not-in-this-stage` | 3965 |
-| 110 | `fused-map-needs-captured-lambda` | 4054 |
-| 111 | `fused-filter-needs-captured-lambda` | 4058 |
-| 112 | `fused-reduce-needs-captured-lambda` | 4062 |
+| 70 | `concat-string-runtime-not-in-this-stage` | 4315 |
+| 70 | `range-object-not-in-this-stage` | 4320 |
+| 70 | `filter-lambda-capture-not-in-this-stage` | 4325 |
+| 70 | `map-lambda-capture-not-in-this-stage` | 4330 |
+| 70 | `unknown-call-<name>` | 4336 |
+| 255 | unparsed end-of-function token | 4553 |
+| 101 | `fast-add-float-float64-not-in-this-stage` | 4567 |
+| 110 | `fused-map-needs-captured-lambda` | 4656 |
+| 111 | `fused-filter-needs-captured-lambda` | 4660 |
+| 112 | `fused-reduce-needs-captured-lambda` | 4664 |
+| 113 | `malformed-comprehension` | 4704 |
+| 130 | `gpu-kernel-no-gpu-target-in-this-stage` | 4712 |
+| 140 | `dist-send-no-network-target-in-this-stage` | 4716 |
+| 141 | `dist-recv-no-network-target-in-this-stage` | 4720 |
+| any | `opcode-not-lowered-in-this-stage` | 4728 |
+
+Opcode 101 (`FAST_ADD_FLOAT`) is still a stub: the *unchecked* float add has no
+lowering, even though the checked opcode 10 path now does. Float comparisons
+(20/21/24/25) are not yet special-cased either: they compare the raw double bits
+with integer `cmp`, which is only correct for `==`/`!=` of non-negative values.
 
 Note the tension: `null_str_concat` exists and works (verified with
 `println(s + "!")` → `hi!`), yet opcode 70 with a `concat` operand still reports

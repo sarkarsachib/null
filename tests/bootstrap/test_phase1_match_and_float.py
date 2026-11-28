@@ -159,15 +159,66 @@ def test_negative_and_wide_float_literals_survive(tmp_path, monkeypatch):
     assert run.stdout.split() == ["0.5", "12.25", "100"]
 
 
-def test_float_arithmetic_is_refused_instead_of_miscompiled(tmp_path, monkeypatch):
-    # Integer add on the raw IEEE-754 bits would produce a plausible-looking but
-    # wrong number, so the backend must report and trap instead.
+def test_float_addition_lowers_to_sse2(tmp_path, monkeypatch):
+    # The value is a raw double in the frame slot, so `+` must go through
+    # addsd. Integer add on those bits would print a plausible wrong number.
     program = "let a = 1.5\nlet b = a + 1.0\nprintln(b)\n"
     run, report, ir = _native_stdout_and_report(tmp_path, monkeypatch, program)
 
     assert "IR\t10\t" in ir
-    assert "FALLBACK 10 float-arith-not-in-this-stage" in report
-    assert run.returncode == 4
+    assert "FALLBACK" not in report
+    assert "LOWERED 10 float-add" in report
+    assert run.returncode == 0
+    assert run.stdout.strip() == "2.5"
+
+
+def test_float_subtraction_lowers_to_sse2(tmp_path, monkeypatch):
+    program = "let a = 7.5\nlet b = a - 0.5\nprintln(b)\n"
+    run, report, _ = _native_stdout_and_report(tmp_path, monkeypatch, program)
+
+    assert "FALLBACK" not in report
+    assert "LOWERED 11 float-sub" in report
+    assert run.returncode == 0
+    assert run.stdout.strip() == "7"
+
+
+def test_float_multiplication_lowers_to_sse2(tmp_path, monkeypatch):
+    program = "let a = 3.0\nlet b = a * 2.5\nprintln(b)\n"
+    run, report, _ = _native_stdout_and_report(tmp_path, monkeypatch, program)
+
+    assert "FALLBACK" not in report
+    assert "LOWERED 12 float-mul" in report
+    assert run.returncode == 0
+    assert run.stdout.strip() == "7.5"
+
+
+def test_float_division_lowers_to_sse2(tmp_path, monkeypatch):
+    program = "let a = 5.0\nlet b = a / 2.0\nprintln(b)\n"
+    run, report, _ = _native_stdout_and_report(tmp_path, monkeypatch, program)
+
+    assert "FALLBACK" not in report
+    assert "LOWERED 13 float-div" in report
+    assert run.returncode == 0
+    assert run.stdout.strip() == "2.5"
+
+
+def test_float_arithmetic_accepts_an_integer_operand(tmp_path, monkeypatch):
+    program = "let a = 1.5\nlet b = a + 2\nprintln(b)\n"
+    run, report, _ = _native_stdout_and_report(tmp_path, monkeypatch, program)
+
+    assert "FALLBACK" not in report
+    assert "LOWERED 10 float-add" in report
+    assert run.returncode == 0
+    assert run.stdout.strip() == "3.5"
+
+
+def test_float_division_by_zero_traps(tmp_path, monkeypatch):
+    # The VM raises on a zero divisor, so the native path must too, not print inf.
+    program = "let a = 1.0\nlet b = 0.0\nlet c = a / b\nprintln(c)\n"
+    run, report, _ = _native_stdout_and_report(tmp_path, monkeypatch, program)
+
+    assert "FALLBACK" not in report
+    assert run.returncode == 5
 
 
 def test_variant_pattern_traps_instead_of_running_the_first_arm(tmp_path, monkeypatch):
