@@ -240,3 +240,152 @@ def test_variant_pattern_traps_instead_of_running_the_first_arm(tmp_path, monkey
     exe = _build(workdir, "variant")
     run = subprocess.run([str(exe)], capture_output=True, text=True)
     assert run.returncode == 4
+
+_IR_RUNS = [0]
+
+
+def _run_ir(tmp_path, monkeypatch, ir_text: str):
+    """Lower hand-written IR with the self-hosted backend and run the binary.
+
+    Each call gets its own directory: a test compares several opcodes in a row
+    and the backend always writes bootstrap/program.s.
+    """
+    _IR_RUNS[0] = _IR_RUNS[0] + 1
+    workdir = tmp_path / ("ir" + str(_IR_RUNS[0]))
+    (workdir / "bootstrap").mkdir(parents=True)
+    stream = NullLangCompiler().compile(
+        ModernRustParser().parse((ROOT / "bootstrap" / "native.null").read_text())
+    )
+    (workdir / "bootstrap" / "program.ir").write_text(ir_text)
+    monkeypatch.chdir(workdir)
+    result = NullVM().execute(stream)
+    assert result.success, result.error
+    report = (workdir / "bootstrap" / "backend.report").read_text()
+    exe = _build(workdir, "prog")
+    run = subprocess.run([str(exe)], capture_output=True, text=True)
+    return run, report
+
+
+def _float_const_ir(value: str) -> str:
+    return "IR\t1\t" + value + "\tscalar\tfloat\n"
+
+
+def _compare_ir(left: str, right: str, op: int) -> str:
+    return (
+        _float_const_ir(left)
+        + _float_const_ir(right)
+        + "IR\t" + str(op) + "\t\tscalar\n"
+        + "IR\t30\t\tscalar\n"
+        + "IR\t255\tHALT\tscalar\tend\n"
+    )
+
+
+def test_float_ordering_compares_values_not_raw_bits(tmp_path, monkeypatch):
+    # The defect: ordering was a raw `cmp` on the double bit patterns, which
+    # ignores the sign-magnitude layout, so negative values ordered wrongly:
+    # (0.0 - 1.5) < (0.0 - 2.5) used to print true.
+    program = (
+        "let a = 0.0 - 1.5\n"
+        "let b = 0.0 - 2.5\n"
+        "println(a < b)\n"
+        "println(b < a)\n"
+        "println(a > b)\n"
+        "println(a >= b)\n"
+        "println(a <= b)\n"
+    )
+    run, report, _ = _native_stdout_and_report(tmp_path, monkeypatch, program)
+
+    assert "FALLBACK" not in report
+    assert "LOWERED 11 float-sub" in report
+    assert "LOWERED 21 float-lt" in report
+    assert "LOWERED 20 float-gt" in report
+    assert "LOWERED 24 float-ge" in report
+    assert "LOWERED 25 float-le" in report
+    assert run.returncode == 0
+    assert run.stdout.split() == ["false", "true", "true", "true", "false"]
+
+
+def test_float_ordering_accepts_an_integer_operand(tmp_path, monkeypatch):
+    program = (
+        "let a = 1.5\n"
+        "println(a < 1)\n"
+        "println(a <= 2)\n"
+        "println(a > 2)\n"
+        "println(a >= 1.5)\n"
+    )
+    run, report, _ = _native_stdout_and_report(tmp_path, monkeypatch, program)
+
+    assert "FALLBACK" not in report
+    assert run.returncode == 0
+    assert run.stdout.split() == ["false", "true", "false", "true"]
+
+
+def test_float_equality_compares_values_not_raw_bits(tmp_path, monkeypatch):
+    program = (
+        "let a = 1.5 + 0.5\n"
+        "println(a == 2.0)\n"
+        "println(a != 2.0)\n"
+        "println(a == 3.0)\n"
+        "println(a != 3.0)\n"
+    )
+    run, report, _ = _native_stdout_and_report(tmp_path, monkeypatch, program)
+
+    assert "FALLBACK" not in report
+    assert "LOWERED 22 float-eq" in report
+    assert "LOWERED 23 float-ne" in report
+    assert run.returncode == 0
+    assert run.stdout.split() == ["true", "false", "false", "true"]
+
+
+def test_float_ordering_inside_a_branch_does_not_use_a_raw_compare(tmp_path, monkeypatch):
+    # `fast_pattern` fuses LOAD/LOAD/compare/BRANCH into `cmp` + inverse jump.
+    # A float operand must not take that path, or the branch orders the bits.
+    program = (
+        "let a = 0.0 - 2.5\n"
+        "if a < 0.0 {\n"
+        '    println("negative")\n'
+        "}\n"
+        "if a < 0.0 - 5.0 {\n"
+        '    println("too low")\n'
+        "}\n"
+    )
+    run, report, _ = _native_stdout_and_report(tmp_path, monkeypatch, program)
+
+    assert "FALLBACK" not in report
+    assert run.returncode == 0
+    assert run.stdout.strip() == "negative"
+
+
+def test_float_signed_zero_is_equal_and_unordered(tmp_path, monkeypatch):
+    # The front end has no signed-zero literal (a leading `-` is an integer
+    # negation), so this drives the backend directly with the two bit patterns.
+    run, report = _run_ir(tmp_path, monkeypatch, _compare_ir("-0.0", "0.0", 22))
+    assert "FALLBACK" not in report
+    assert run.returncode == 0
+    assert run.stdout.strip() == "true"
+
+    run, _ = _run_ir(tmp_path, monkeypatch, _compare_ir("-0.0", "0.0", 21))
+    assert run.stdout.strip() == "false"
+
+    run, _ = _run_ir(tmp_path, monkeypatch, _compare_ir("-0.0", "0.0", 25))
+    assert run.stdout.strip() == "true"
+
+    run, _ = _run_ir(tmp_path, monkeypatch, _compare_ir("-0.0", "0.0", 20))
+    assert run.stdout.strip() == "false"
+
+
+def test_float_nan_ordering_and_equality(tmp_path, monkeypatch):
+    # Same reason as above: there is no NaN literal in the language, so a real
+    # NaN bit pattern arrives as a float constant and every ordering/equality
+    # comparison except `!=` must be false, as IEEE 754 requires.
+    for op in (20, 21, 24, 25, 22):
+        run, report = _run_ir(tmp_path, monkeypatch, _compare_ir("nan", "1.0", op))
+        assert "FALLBACK" not in report
+        assert run.returncode == 0
+        assert run.stdout.strip() == "false", "opcode " + str(op)
+
+    run, _ = _run_ir(tmp_path, monkeypatch, _compare_ir("nan", "1.0", 23))
+    assert run.stdout.strip() == "true"
+
+    run, _ = _run_ir(tmp_path, monkeypatch, _compare_ir("nan", "nan", 22))
+    assert run.stdout.strip() == "false"

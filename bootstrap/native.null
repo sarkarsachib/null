@@ -728,11 +728,19 @@ fn fast_pattern(rows, i, regs, slot_names, var_types) -> Array {
     // compare + conditional branch
     let cc = cmp_cc(op);
     if cc != "" {
+        // A raw `cmp` would compare double bits, so a float operand must fall
+        // through to the opcode path, which uses ucomisd.
+        if is_float_var(r0[2], var_types, slot_names) {
+            return [];
+        }
         let inv = cc_jump_inverse(cc);
         if r3[1] == 40 {
             if r1[1] == 2 {
                 let rb = reg_of(r1[2], regs, slot_names);
                 if rb != "" {
+                    if is_float_var(r1[2], var_types, slot_names) {
+                        return [];
+                    }
                     return ["  cmp " + ra + ", " + rb, "  " + inv + " .L" + r3[2]];
                 }
             }
@@ -881,11 +889,10 @@ fn has_float(types, sp: Num) -> Bool {
     return false;
 }
 
-// Float `+ - * /`: load both operand slots into xmm registers, converting an
-// integer operand with cvtsi2sd, compute, and write the raw result bits back
-// over the left slot. Division checks for a zero divisor and traps the same way
-// integer division does, because the VM raises there too.
-fn float_arith_sequence(mnem: Text, types, sp: Num, rowid: Num) -> Array {
+// Load the two top operand slots as doubles: a slot already tagged `float` holds
+// raw double bits, anything else is an integer and needs cvtsi2sd. Shared by the
+// arithmetic and comparison sequences so both agree on operand order.
+fn float_pair_loads(types, sp: Num) -> Array {
     let a = 4096 + (sp - 2) * 8;
     let b = 4096 + (sp - 1) * 8;
     let out = [];
@@ -901,6 +908,16 @@ fn float_arith_sequence(mnem: Text, types, sp: Num, rowid: Num) -> Array {
         out = APPEND(out, "  mov rax, qword ptr [rbp - " + TO_STRING(b) + "]");
         out = APPEND(out, "  cvtsi2sd xmm1, rax");
     }
+    return out;
+}
+
+// Float `+ - * /`: load both operand slots into xmm registers, converting an
+// integer operand with cvtsi2sd, compute, and write the raw result bits back
+// over the left slot. Division checks for a zero divisor and traps the same way
+// integer division does, because the VM raises there too.
+fn float_arith_sequence(mnem: Text, types, sp: Num, rowid: Num) -> Array {
+    let a = 4096 + (sp - 2) * 8;
+    let out = float_pair_loads(types, sp);
     if mnem == "divsd" {
         out = APPEND(out, "  xorpd xmm2, xmm2");
         out = APPEND(out, "  ucomisd xmm1, xmm2");
@@ -908,6 +925,53 @@ fn float_arith_sequence(mnem: Text, types, sp: Num, rowid: Num) -> Array {
     }
     out = APPEND(out, "  " + mnem + " xmm0, xmm1");
     out = APPEND(out, "  movq rax, xmm0");
+    out = APPEND(out, "  mov qword ptr [rbp - " + TO_STRING(a) + "], rax");
+    return out;
+}
+
+// Float comparison. `ucomisd xmm0, xmm1` compares the left operand with the
+// right and sets the integer flags, but two of the condition codes it produces
+// are unusable on their own:
+//
+//   * an unordered pair (a NaN operand) sets ZF=PF=CF=1, so `sete`/`setb`/
+//     `setbe` are all true for NaN, which IEEE says they must not be;
+//   * `seta`/`setae` are already false when unordered, because both require
+//     CF=0 and unordered forces CF=1.
+//
+// So the equal/less-than forms mask the result with the parity flag, and the
+// greater-than forms need no mask. `ucomisd` orders -0.0 equal to +0.0, which is
+// what IEEE requires, unlike a raw bit compare.
+fn float_cmp_sequence(kind: Text, types, sp: Num) -> Array {
+    let a = 4096 + (sp - 2) * 8;
+    let out = float_pair_loads(types, sp);
+    out = APPEND(out, "  ucomisd xmm0, xmm1");
+    if kind == "sete" {
+        out = APPEND(out, "  sete al");
+        out = APPEND(out, "  setnp dl");
+        out = APPEND(out, "  and al, dl");
+    }
+    if kind == "setne" {
+        out = APPEND(out, "  setne al");
+        out = APPEND(out, "  setp dl");
+        out = APPEND(out, "  or al, dl");
+    }
+    if kind == "setl" {
+        out = APPEND(out, "  setb al");
+        out = APPEND(out, "  setnp dl");
+        out = APPEND(out, "  and al, dl");
+    }
+    if kind == "setle" {
+        out = APPEND(out, "  setbe al");
+        out = APPEND(out, "  setnp dl");
+        out = APPEND(out, "  and al, dl");
+    }
+    if kind == "setg" {
+        out = APPEND(out, "  seta al");
+    }
+    if kind == "setge" {
+        out = APPEND(out, "  setae al");
+    }
+    out = APPEND(out, "  movzx rax, al");
     out = APPEND(out, "  mov qword ptr [rbp - " + TO_STRING(a) + "], rax");
     return out;
 }
@@ -3532,6 +3596,15 @@ fn compile(rows) -> Array {
                     types = APPEND(types, "bool");
                 } else {
                     let numeric = looks_numeric(operand);
+                    // The assembler writes NaN and the infinities from their
+                    // own spellings, not from a decimal literal, so a float
+                    // constant may carry one of those words. Only a float-tagged
+                    // row accepts them: a bare `nan` identifier is still a name.
+                    if is_float {
+                        if operand == "nan" || operand == "inf" || operand == "-inf" || operand == "-nan" {
+                            numeric = true;
+                        }
+                    }
                     if is_str {
                         numeric = false;
                     }
@@ -3734,13 +3807,23 @@ fn compile(rows) -> Array {
             }
 
             if op == 20 {
-                out = cat(out, order_sequence("setg", types, sp));
+                if has_float(types, sp) {
+                    out = cat(out, float_cmp_sequence("setg", types, sp));
+                    report = APPEND(report, "LOWERED 20 float-gt");
+                } else {
+                    out = cat(out, order_sequence("setg", types, sp));
+                }
                 types = drop_last(types);
                 types = set_top(types, "bool");
                 sp = sp - 1;
             }
             if op == 21 {
-                out = cat(out, order_sequence("setl", types, sp));
+                if has_float(types, sp) {
+                    out = cat(out, float_cmp_sequence("setl", types, sp));
+                    report = APPEND(report, "LOWERED 21 float-lt");
+                } else {
+                    out = cat(out, order_sequence("setl", types, sp));
+                }
                 types = drop_last(types);
                 types = set_top(types, "bool");
                 sp = sp - 1;
@@ -3772,7 +3855,12 @@ fn compile(rows) -> Array {
                     sp = sp - 1;
                     report = APPEND(report, "LOWERED 22 str-eq");
                 } else {
-                    out = cat(out, cmp_sequence("sete", sp));
+                    if has_float(types, sp) {
+                        out = cat(out, float_cmp_sequence("sete", types, sp));
+                        report = APPEND(report, "LOWERED 22 float-eq");
+                    } else {
+                        out = cat(out, cmp_sequence("sete", sp));
+                    }
                     types = drop_last(types);
                     types = set_top(types, "bool");
                     sp = sp - 1;
@@ -3808,7 +3896,12 @@ fn compile(rows) -> Array {
                     sp = sp - 1;
                     report = APPEND(report, "LOWERED 23 str-ne");
                 } else {
-                    out = cat(out, cmp_sequence("setne", sp));
+                    if has_float(types, sp) {
+                        out = cat(out, float_cmp_sequence("setne", types, sp));
+                        report = APPEND(report, "LOWERED 23 float-ne");
+                    } else {
+                        out = cat(out, cmp_sequence("setne", sp));
+                    }
                     types = drop_last(types);
                     types = set_top(types, "bool");
                     sp = sp - 1;
@@ -3816,13 +3909,23 @@ fn compile(rows) -> Array {
                 }
             }
             if op == 24 {
-                out = cat(out, order_sequence("setge", types, sp));
+                if has_float(types, sp) {
+                    out = cat(out, float_cmp_sequence("setge", types, sp));
+                    report = APPEND(report, "LOWERED 24 float-ge");
+                } else {
+                    out = cat(out, order_sequence("setge", types, sp));
+                }
                 types = drop_last(types);
                 types = set_top(types, "bool");
                 sp = sp - 1;
             }
             if op == 25 {
-                out = cat(out, order_sequence("setle", types, sp));
+                if has_float(types, sp) {
+                    out = cat(out, float_cmp_sequence("setle", types, sp));
+                    report = APPEND(report, "LOWERED 25 float-le");
+                } else {
+                    out = cat(out, order_sequence("setle", types, sp));
+                }
                 types = drop_last(types);
                 types = set_top(types, "bool");
                 sp = sp - 1;

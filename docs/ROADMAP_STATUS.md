@@ -222,12 +222,14 @@ Summary, ordered by severity:
    — there is no comparison and no conditional jump, so the first arm always runs
    and the arm labels are never targeted. The Python VM prints `one` *and* `two`,
    because arms are not exclusive either.
-2. **Float ordering compares raw bits.** Float literals and `+ - * /` now lower
-   (`1.5 + 2` → `3.5`, `5.0 / 2.0` → `2.5`), but opcodes 20/21/24/25 still send
-   two doubles to integer `cmp`. `println((0.0 - 1.5) < (0.0 - 2.5))` prints
-   `true`, and `-0.0 == 0.0` is false. Equality of non-negative values happens to
-   be right because equal doubles have equal bits. Opcode 101 `FAST_ADD_FLOAT`
-   is also still a stub, even though checked float add (10) is lowered.
+2. ~~**Float ordering compares raw bits.**~~ — fixed. Float literals and
+   `+ - * /` lower (`1.5 + 2` → `3.5`, `5.0 / 2.0` → `2.5`), and opcodes
+   20/21/22/23/24/25 now compare numerically with `ucomisd` plus unordered
+   masking, so `(0.0 - 1.5) < (0.0 - 2.5)` is `true` and `-0.0 == 0.0` holds.
+   `nan` compares false for `== < <= > >=` and true for `!=`. Still open:
+   opcode 101 `FAST_ADD_FLOAT` is a stub, even though checked float add (10) is
+   lowered; and because the language has no NaN literal, NaN coverage is driven
+   from hand-written IR rather than source.
 3. ~~**`AST_TO_SUPERBIT_TABLE` stores strings, not opcodes.**~~ — fixed in
    Phase 2. `src/null_system/superbit/emitter.py` maps to `SuperBitOpCode`
    members, so `to_bytes()` returns bytes instead of raising
@@ -361,7 +363,7 @@ are build artifacts and must not be committed.
    the super-bit encode path serializes again.
 3. Fix `match` lowering in `bootstrap/emitter.null`; it is a correctness bug in
    both backends and any test written against `match` today asserts wrong behavior.
-4. Special-case floats in opcodes 20/21/24/25 (`ucomisd`, unordered and
-   signed-zero handling) and lower `FAST_ADD_FLOAT` (101); float comparison is
-   currently raw-bit.
+4. ~~Special-case floats in opcodes 20/21/24/25 (`ucomisd`, unordered and
+   signed-zero handling)~~ — done; 20/21/22/23/24/25 now compare numerically
+   with NaN masking and `-0.0 == 0.0`. Still open: lower `FAST_ADD_FLOAT` (101).
 5. Freeze the `NullCallContext` signature so the ML/KG integration tests can run.

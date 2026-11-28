@@ -150,9 +150,22 @@ entry point, so directory listing is not implemented.
 Note there is no map/hash function and no allocation-free path. Float `+ - * /`
 (opcodes 10-13) lower to SSE2 (`addsd`, `subsd`, `mulsd`, `divsd`) with
 `cvtsi2sd` for an integer operand, and a zero divisor takes the same
-division-by-zero trap as integer `/`. Ordering comparisons are covered by `null_str_cmp`, which masks the tag and
-returns -1/0/1 byte-wise; opcodes 20/21/24/25 call it when both operands are
-strings, so a raw tagged pointer is never fed to `cmp`.
+division-by-zero trap as integer `/`.
+
+Ordering and equality (opcodes 20/21/22/23/24/25) with a float operand lower to
+`ucomisd` (`float_cmp_sequence` in `bootstrap/native.null`) with `cvtsi2sd` for
+an integer operand, using the same `float_pair_loads` helper as arithmetic so
+operand order agrees. `ucomisd` alone is not enough: on an unordered result
+(either operand NaN) it sets ZF=PF=CF=1, which would make `==`, `<` and `<=`
+true. Those three setcc results are AND-ed with `setnp`, and `!=` (which would be
+false) is OR-ed with `setp`; `>` and `>=` need no mask because `seta`/`setae`
+already require CF=0. Because the comparison is numeric, `-0.0 == 0.0` holds,
+unlike a bit compare.
+
+The same opcodes on two strings call `null_str_cmp`, which masks the tag and
+returns -1/0/1 byte-wise, so a raw tagged pointer is never fed to `cmp`. The
+fused `fast_pattern` path (LOAD/LOAD/compare/BRANCH) bails out when either
+operand is a float variable, so a float branch never falls back to a raw `cmp`.
 
 ## Failure behavior
 
@@ -225,26 +238,26 @@ is wider than the implementation:
 
 | Opcode | Reason | Line |
 | --- | --- | --- |
-| 70 | `concat-string-runtime-not-in-this-stage` | 4315 |
-| 70 | `range-object-not-in-this-stage` | 4320 |
-| 70 | `filter-lambda-capture-not-in-this-stage` | 4325 |
-| 70 | `map-lambda-capture-not-in-this-stage` | 4330 |
-| 70 | `unknown-call-<name>` | 4336 |
-| 255 | unparsed end-of-function token | 4553 |
-| 101 | `fast-add-float-float64-not-in-this-stage` | 4567 |
-| 110 | `fused-map-needs-captured-lambda` | 4656 |
-| 111 | `fused-filter-needs-captured-lambda` | 4660 |
-| 112 | `fused-reduce-needs-captured-lambda` | 4664 |
-| 113 | `malformed-comprehension` | 4704 |
-| 130 | `gpu-kernel-no-gpu-target-in-this-stage` | 4712 |
-| 140 | `dist-send-no-network-target-in-this-stage` | 4716 |
-| 141 | `dist-recv-no-network-target-in-this-stage` | 4720 |
-| any | `opcode-not-lowered-in-this-stage` | 4728 |
+| 70 | `concat-string-runtime-not-in-this-stage` | 4418 |
+| 70 | `range-object-not-in-this-stage` | 4423 |
+| 70 | `filter-lambda-capture-not-in-this-stage` | 4428 |
+| 70 | `map-lambda-capture-not-in-this-stage` | 4433 |
+| 70 | `unknown-call-<name>` | 4439 |
+| 255 | unparsed end-of-function token | 4656 |
+| 101 | `fast-add-float-float64-not-in-this-stage` | 4670 |
+| 110 | `fused-map-needs-captured-lambda` | 4759 |
+| 111 | `fused-filter-needs-captured-lambda` | 4763 |
+| 112 | `fused-reduce-needs-captured-lambda` | 4767 |
+| 113 | `malformed-comprehension` | 4807 |
+| 130 | `gpu-kernel-no-gpu-target-in-this-stage` | 4815 |
+| 140 | `dist-send-no-network-target-in-this-stage` | 4819 |
+| 141 | `dist-recv-no-network-target-in-this-stage` | 4823 |
+| any | `opcode-not-lowered-in-this-stage` | 4831 |
 
 Opcode 101 (`FAST_ADD_FLOAT`) is still a stub: the *unchecked* float add has no
-lowering, even though the checked opcode 10 path now does. Float comparisons
-(20/21/24/25) are not yet special-cased either: they compare the raw double bits
-with integer `cmp`, which is only correct for `==`/`!=` of non-negative values.
+lowering, even though the checked opcode 10 path now does. Float comparisons are
+no longer fallbacks: 20/21/22/23/24/25 lower to `ucomisd` with unordered masking
+(see the runtime notes above), including numeric signed-zero equality.
 
 Note the tension: `null_str_concat` exists and works (verified with
 `println(s + "!")` → `hi!`), yet opcode 70 with a `concat` operand still reports
