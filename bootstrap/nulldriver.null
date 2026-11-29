@@ -7322,9 +7322,20 @@ fn compile(rows) -> Array {
                     types = APPEND(types, "int");
                 }
                 if name == "neg" {
+                    // A float operand is a raw IEEE-754 double, so negation is a
+                    // sign-bit flip. An integer `neg` would invert the exponent
+                    // too: 0.5 (0x3FE0...) would become 0xC020... = -8.0.
                     builtin = true;
-                    out = APPEND(out, "  neg qword ptr [rbp - " + TO_STRING(4096 + base * 8) + "]");
-                    report = APPEND(report, "LOWERED 70 neg");
+                    let slot = TO_STRING(4096 + base * 8);
+                    if type_at(types, base) == "float" {
+                        out = APPEND(out, "  mov rax, qword ptr [rbp - " + slot + "]");
+                        out = APPEND(out, "  btc rax, 63");
+                        out = APPEND(out, "  mov qword ptr [rbp - " + slot + "], rax");
+                        report = APPEND(report, "LOWERED 70 neg-float");
+                    } else {
+                        out = APPEND(out, "  neg qword ptr [rbp - " + slot + "]");
+                        report = APPEND(report, "LOWERED 70 neg");
+                    }
                 }
                 if name == "set_index" {
                     // arr[idx] = value, bounds-checked: the write now exists in the

@@ -1,6 +1,6 @@
-"""Regression tests for two silent-wrong-answer defects in the self-hosted chain.
+"""Regression tests for silent-wrong-answer defects in the self-hosted chain.
 
-Both used to compile "successfully" and then do the wrong thing:
+Each used to compile "successfully" and then do the wrong thing:
 
 * ``match`` emitted no comparison and no branch. Every arm's body was emitted
   inline, so the first arm always ran (and control fell through the rest), on
@@ -389,3 +389,92 @@ def test_float_nan_ordering_and_equality(tmp_path, monkeypatch):
 
     run, _ = _run_ir(tmp_path, monkeypatch, _compare_ir("nan", "nan", 22))
     assert run.stdout.strip() == "false"
+
+
+def _neg_ir(value: str) -> str:
+    return (
+        _float_const_ir(value)
+        + "IR\t70\tneg\tscalar\tarity=1\n"
+        + "IR\t30\t\tscalar\n"
+        + "IR\t255\tHALT\tscalar\tend\n"
+    )
+
+
+def test_float_negation_flips_the_sign_bit(tmp_path, monkeypatch):
+    # The defect: `neg` was an integer two's-complement negation of the raw
+    # double bits. 0.5 is 0x3FE0000000000000 and integer-negating it yields
+    # 0xC020000000000000, which prints as -8.
+    run, report, ir = _native_stdout_and_report(
+        tmp_path, monkeypatch, "let a = -0.5\nprintln(a)\n"
+    )
+
+    assert "IR\t70\tneg\tscalar" in ir
+    assert "FALLBACK" not in report
+    assert "LOWERED 70 neg-float" in report
+    assert run.returncode == 0
+    assert run.stdout.strip() == "-0.5"
+
+
+def test_double_float_negation_round_trips(tmp_path, monkeypatch):
+    program = "let a = -2.5\nlet b = -a\nprintln(b)\nprintln(a)\n"
+    run, report, _ = _native_stdout_and_report(tmp_path, monkeypatch, program)
+
+    assert "FALLBACK" not in report
+    assert run.returncode == 0
+    assert run.stdout.split() == ["2.5", "-2.5"]
+
+
+def test_integer_negation_is_still_an_integer_neg(tmp_path, monkeypatch):
+    # The float path must not take over the integer one.
+    run, report, _ = _native_stdout_and_report(
+        tmp_path, monkeypatch, "let a = -7\nprintln(a)\n"
+    )
+
+    lines = report.splitlines()
+    assert "FALLBACK" not in report
+    assert "LOWERED 70 neg" in lines
+    assert "LOWERED 70 neg-float" not in lines
+    assert run.returncode == 0
+    assert run.stdout.strip() == "-7"
+
+
+def test_float_negation_is_exact_for_infinities(tmp_path, monkeypatch):
+    # No source literal spells an infinity, so drive the backend with IR. A
+    # sign flip leaves inf/-inf as exact bit patterns; an integer `neg` would
+    # not.
+    ir = (
+        _float_const_ir("inf")
+        + "IR\t70\tneg\tscalar\tarity=1\n"
+        + _float_const_ir("-inf")
+        + "IR\t22\t\tscalar\n"
+        + "IR\t30\t\tscalar\n"
+        + "IR\t255\tHALT\tscalar\tend\n"
+    )
+    run, report = _run_ir(tmp_path, monkeypatch, ir)
+
+    assert "FALLBACK" not in report
+    assert "LOWERED 70 neg-float" in report
+    assert run.returncode == 0
+    assert run.stdout.strip() == "true"
+
+
+def test_float_negation_of_zero_sets_the_sign_bit(tmp_path, monkeypatch):
+    # -0.0 == 0.0, so equality cannot catch a lost sign bit; the printed sign
+    # is what proves the flip happened.
+    run, report = _run_ir(tmp_path, monkeypatch, _neg_ir("0.0"))
+    assert "FALLBACK" not in report
+    assert "LOWERED 70 neg-float" in report
+    assert run.returncode == 0
+    assert run.stdout.strip().startswith("-")
+    assert run.stdout.strip().lstrip("-").strip("0.") == ""
+
+    ir = (
+        _float_const_ir("0.0")
+        + "IR\t70\tneg\tscalar\tarity=1\n"
+        + _float_const_ir("-0.0")
+        + "IR\t22\t\tscalar\n"
+        + "IR\t30\t\tscalar\n"
+        + "IR\t255\tHALT\tscalar\tend\n"
+    )
+    run, _ = _run_ir(tmp_path, monkeypatch, ir)
+    assert run.stdout.strip() == "true"

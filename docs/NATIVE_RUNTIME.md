@@ -152,6 +152,14 @@ Note there is no map/hash function and no allocation-free path. Float `+ - * /`
 `cvtsi2sd` for an integer operand, and a zero divisor takes the same
 division-by-zero trap as integer `/`.
 
+Float negation (opcode 70 `neg`) is a sign-bit flip, not the integer `neg`: the
+slot holds a raw double, so `neg` on `0x3FE0000000000000` (0.5) would produce
+`0xC020000000000000`, which prints as -8. The builder selects on the tracked
+operand type and emits `mov rax, [slot]` / `btc rax, 63` / `mov [slot], rax`,
+reporting `LOWERED 70 neg-float`. The flip is exact for `-0.0`, `inf` and `nan`,
+so `-(-2.5)` is `2.5` and negated infinities still compare as infinities. An
+integer operand keeps the two's-complement `neg` and reports `LOWERED 70 neg`.
+
 Ordering and equality (opcodes 20/21/22/23/24/25) with a float operand lower to
 `ucomisd` (`float_cmp_sequence` in `bootstrap/native.null`) with `cvtsi2sd` for
 an integer operand, using the same `float_pair_loads` helper as arithmetic so
@@ -238,21 +246,21 @@ is wider than the implementation:
 
 | Opcode | Reason | Line |
 | --- | --- | --- |
-| 70 | `concat-string-runtime-not-in-this-stage` | 4418 |
-| 70 | `range-object-not-in-this-stage` | 4423 |
-| 70 | `filter-lambda-capture-not-in-this-stage` | 4428 |
-| 70 | `map-lambda-capture-not-in-this-stage` | 4433 |
-| 70 | `unknown-call-<name>` | 4439 |
-| 255 | unparsed end-of-function token | 4656 |
-| 101 | `fast-add-float-float64-not-in-this-stage` | 4670 |
-| 110 | `fused-map-needs-captured-lambda` | 4759 |
-| 111 | `fused-filter-needs-captured-lambda` | 4763 |
-| 112 | `fused-reduce-needs-captured-lambda` | 4767 |
-| 113 | `malformed-comprehension` | 4807 |
-| 130 | `gpu-kernel-no-gpu-target-in-this-stage` | 4815 |
-| 140 | `dist-send-no-network-target-in-this-stage` | 4819 |
-| 141 | `dist-recv-no-network-target-in-this-stage` | 4823 |
-| any | `opcode-not-lowered-in-this-stage` | 4831 |
+| 70 | `concat-string-runtime-not-in-this-stage` | 4429 |
+| 70 | `range-object-not-in-this-stage` | 4434 |
+| 70 | `filter-lambda-capture-not-in-this-stage` | 4439 |
+| 70 | `map-lambda-capture-not-in-this-stage` | 4444 |
+| 70 | `unknown-call-<name>` | 4450 |
+| 255 | unparsed end-of-function token | 4667 |
+| 101 | `fast-add-float-float64-not-in-this-stage` | 4681 |
+| 110 | `fused-map-needs-captured-lambda` | 4770 |
+| 111 | `fused-filter-needs-captured-lambda` | 4774 |
+| 112 | `fused-reduce-needs-captured-lambda` | 4778 |
+| 113 | `malformed-comprehension` | 4818 |
+| 130 | `gpu-kernel-no-gpu-target-in-this-stage` | 4826 |
+| 140 | `dist-send-no-network-target-in-this-stage` | 4830 |
+| 141 | `dist-recv-no-network-target-in-this-stage` | 4834 |
+| any | `opcode-not-lowered-in-this-stage` | 4842 |
 
 Opcode 101 (`FAST_ADD_FLOAT`) is still a stub: the *unchecked* float add has no
 lowering, even though the checked opcode 10 path now does. Float comparisons are
