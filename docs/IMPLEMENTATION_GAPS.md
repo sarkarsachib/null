@@ -115,9 +115,10 @@ Python VM's lexer handles the float correctly (`println(x)` → `3.5`), so this 
 bootstrap-lexer defect, not a language decision.
 
 **Scope** — number lexing in `bootstrap/lexer.null` (or the emitter's number
-handler), plus `FAST_ADD_FLOAT` (101) lowering in `bootstrap/native.null`, which
-currently reports `FALLBACK 101 fast-add-float-float64-not-in-this-stage`
-(`native.null:3965`). Until then floats must not appear in the advertised surface.
+handler). The backend half is done: `FAST_ADD_FLOAT` (101) now lowers to `addsd`
+in `bootstrap/native.null` and reports `LOWERED 101 fast-add-float` instead of
+falling back. The lexer still splits `3.5` into `3` and `.5`, so floats must not
+appear in the advertised surface until that is fixed.
 
 ---
 

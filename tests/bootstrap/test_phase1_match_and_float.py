@@ -391,6 +391,95 @@ def test_float_nan_ordering_and_equality(tmp_path, monkeypatch):
     assert run.stdout.strip() == "false"
 
 
+def _fast_add_float_ir(left: str, right: str) -> str:
+    return (
+        _float_const_ir(left)
+        + _float_const_ir(right)
+        + "IR\t101\t\tscalar\n"
+        + "IR\t30\t\tscalar\n"
+        + "IR\t255\tHALT\tscalar\tend\n"
+    )
+
+
+def test_fast_add_float_lowers_to_sse2(tmp_path, monkeypatch):
+    # Opcode 101 was an explicit fallback (`null_unsupported`), even though the
+    # checked opcode 10 path already added doubles. No front end emits 101 yet,
+    # so the backend is driven with hand-written IR.
+    run, report = _run_ir(tmp_path, monkeypatch, _fast_add_float_ir("1.5", "2.0"))
+
+    assert "FALLBACK" not in report
+    assert "LOWERED 101 fast-add-float" in report
+    assert run.returncode == 0
+    assert run.stdout.strip() == "3.5"
+
+
+def test_fast_add_float_agrees_with_checked_float_add(tmp_path, monkeypatch):
+    # Same operands, same result: 101 is the unchecked form of 10, not a
+    # different arithmetic. `addsd` on the raw bits is what makes it work.
+    left, right = "-2.5", "-0.125"
+    checked = (
+        _float_const_ir(left)
+        + _float_const_ir(right)
+        + "IR\t10\t\tscalar\n"
+        + "IR\t30\t\tscalar\n"
+        + "IR\t255\tHALT\tscalar\tend\n"
+    )
+    fast_run, fast_report = _run_ir(
+        tmp_path, monkeypatch, _fast_add_float_ir(left, right)
+    )
+    checked_run, checked_report = _run_ir(tmp_path, monkeypatch, checked)
+
+    assert "FALLBACK" not in fast_report
+    assert "FALLBACK" not in checked_report
+    assert "LOWERED 101 fast-add-float" in fast_report
+    assert "LOWERED 10 float-add" in checked_report
+    assert fast_run.returncode == 0
+    assert fast_run.stdout.strip() == "-2.625"
+    assert fast_run.stdout == checked_run.stdout
+
+
+def test_fast_add_float_result_is_tagged_float(tmp_path, monkeypatch):
+    # A float result must stay a float: printing it as an integer would show
+    # the double's bit pattern. Adding 0.0 to 0.5 then printing proves the
+    # destination slot kept the float tag.
+    # A second FAST_ADD_FLOAT consumes the result only as a double if the
+    # destination slot kept the `float` tag; an int tag would make
+    # cvtsi2sd read the bit pattern as a huge integer instead.
+    ir = (
+        _float_const_ir("0.5")
+        + _float_const_ir("0.0")
+        + "IR\t101\t\tscalar\n"
+        + _float_const_ir("1.0")
+        + "IR\t101\t\tscalar\n"
+        + "IR\t30\t\tscalar\n"
+        + "IR\t255\tHALT\tscalar\tend\n"
+    )
+    run, report = _run_ir(tmp_path, monkeypatch, ir)
+
+    assert "FALLBACK" not in report
+    assert report.count("LOWERED 101 fast-add-float") == 2
+    assert run.returncode == 0
+    assert run.stdout.strip() == "1.5"
+
+
+def test_fast_add_float_accepts_an_integer_operand(tmp_path, monkeypatch):
+    # FAST_ADD_FLOAT converts a statically integer operand with cvtsi2sd, just
+    # as opcode 10 does; that is a compile-time type, not a runtime tag check.
+    ir = (
+        _float_const_ir("1.5")
+        + "IR\t1\t2\tscalar\n"
+        + "IR\t101\t\tscalar\n"
+        + "IR\t30\t\tscalar\n"
+        + "IR\t255\tHALT\tscalar\tend\n"
+    )
+    run, report = _run_ir(tmp_path, monkeypatch, ir)
+
+    assert "FALLBACK" not in report
+    assert "LOWERED 101 fast-add-float" in report
+    assert run.returncode == 0
+    assert run.stdout.strip() == "3.5"
+
+
 def _neg_ir(value: str) -> str:
     return (
         _float_const_ir(value)

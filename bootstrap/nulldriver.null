@@ -7615,8 +7615,16 @@ fn compile(rows) -> Array {
                 report = APPEND(report, "LOWERED 100 fast-add-int-no-tag-check");
             }
             if op == 101 {
-                report = APPEND(report, "FALLBACK 101 fast-add-float-float64-not-in-this-stage");
-                out = APPEND(out, "  call null_unsupported");
+                // FAST_ADD_FLOAT: the unchecked float add. The operands are
+                // already doubles in their slots, so this is the same SSE2 add
+                // as checked opcode 10 (`float_arith_sequence` also converts a
+                // statically integer operand with cvtsi2sd, which is a
+                // compile-time type, not a runtime tag check).
+                out = cat(out, float_arith_sequence("addsd", types, sp, i));
+                types = drop_last(types);
+                types = set_top(types, "float");
+                sp = sp - 1;
+                report = APPEND(report, "LOWERED 101 fast-add-float");
             }
             if op == 102 {
                 out = cat(out, cmp_sequence("setl", sp));

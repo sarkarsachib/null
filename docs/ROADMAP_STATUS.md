@@ -229,10 +229,11 @@ Summary, ordered by severity:
    `nan` compares false for `== < <= > >=` and true for `!=`. Float `neg`
    (opcode 70) is a sign-bit flip (`btc rax, 63`) when its operand is a float,
    so `-0.5` prints `-0.5` instead of `-8`; an integer operand keeps the
-   two's-complement `neg`. Still open: opcode 101 `FAST_ADD_FLOAT` is a stub,
-   even though checked float add (10) is lowered; and because the language has
-   no NaN literal, NaN coverage is driven from hand-written IR rather than
-   source.
+   two's-complement `neg`. Opcode 101 `FAST_ADD_FLOAT` now lowers to the same
+   `addsd` sequence as checked float add (10), so the specialised range no
+   longer has a float gap. Because the language has no NaN literal, NaN
+   coverage is driven from hand-written IR rather than source, and nothing
+   emits 101 until the optimizer can produce it.
 3. ~~**`AST_TO_SUPERBIT_TABLE` stores strings, not opcodes.**~~ — fixed in
    Phase 2. `src/null_system/superbit/emitter.py` maps to `SuperBitOpCode`
    members, so `to_bytes()` returns bytes instead of raising
@@ -369,6 +370,6 @@ are build artifacts and must not be committed.
 4. ~~Special-case floats in opcodes 20/21/24/25 (`ucomisd`, unordered and
    signed-zero handling)~~ — done; 20/21/22/23/24/25 now compare numerically
    with NaN masking and `-0.0 == 0.0`, and opcode 70 `neg` flips the sign bit
-   for a float operand instead of integer-negating the double's bits. Still
-   open: lower `FAST_ADD_FLOAT` (101).
+   for a float operand instead of integer-negating the double's bits.
+   `FAST_ADD_FLOAT` (101) is lowered too, via `addsd`.
 5. Freeze the `NullCallContext` signature so the ML/KG integration tests can run.

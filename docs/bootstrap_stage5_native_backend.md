@@ -87,6 +87,7 @@ invent an encoding of its own.
 | 70 | `CALL` | `call` (builtin calls inside the runtime); `set_index` is a checked store |
 | 71 | `RETURN` | `leave` / `ret` |
 | 100 | `FAST_ADD_INT` | unchecked integer `add` |
+| 101 | `FAST_ADD_FLOAT` | `addsd` on the two float slots, same as checked `ADD` |
 | 102 | `FAST_LT_INT` | `cmp` + `setl`, fused into `cmp`/`jge` before a branch |
 | 103 | `FAST_INDEX` | unchecked element load |
 | 104 | `FAST_LEN` | array header load |

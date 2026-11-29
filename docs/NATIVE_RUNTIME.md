@@ -224,6 +224,7 @@ strategy the language has already promised.
 | Opcode | Lowering | Report line |
 | --- | --- | --- |
 | 100 `FAST_ADD_INT` | unchecked integer add | `LOWERED 100` |
+| 101 `FAST_ADD_FLOAT` | unchecked float add (`addsd`) | `LOWERED 101 fast-add-float` |
 | 102 `FAST_LT_INT` | unchecked integer compare | `LOWERED 102` |
 | 103 `FAST_INDEX` | load with no bounds check | `LOWERED 103 fast-index-unchecked` |
 | 104 `FAST_LEN` | read `[ptr]` directly | `LOWERED 104 fast-len-header` |
@@ -241,8 +242,10 @@ proves it — the safety of these two opcodes is asserted, not established.
 
 ## Fallback set
 
-Fifteen `FALLBACK` sites. These are honest but they mean the advertised surface
-is wider than the implementation:
+The lowering path has fourteen `FALLBACK` sites (`grep` finds fifteen
+`APPEND(report, "FALLBACK"` calls: the fifteenth, at 5046, reports an unparsed
+comprehension body rather than an unlowered opcode). These are honest but they
+mean the advertised surface is wider than the implementation:
 
 | Opcode | Reason | Line |
 | --- | --- | --- |
@@ -252,20 +255,23 @@ is wider than the implementation:
 | 70 | `map-lambda-capture-not-in-this-stage` | 4444 |
 | 70 | `unknown-call-<name>` | 4450 |
 | 255 | unparsed end-of-function token | 4667 |
-| 101 | `fast-add-float-float64-not-in-this-stage` | 4681 |
-| 110 | `fused-map-needs-captured-lambda` | 4770 |
-| 111 | `fused-filter-needs-captured-lambda` | 4774 |
-| 112 | `fused-reduce-needs-captured-lambda` | 4778 |
-| 113 | `malformed-comprehension` | 4818 |
-| 130 | `gpu-kernel-no-gpu-target-in-this-stage` | 4826 |
-| 140 | `dist-send-no-network-target-in-this-stage` | 4830 |
-| 141 | `dist-recv-no-network-target-in-this-stage` | 4834 |
-| any | `opcode-not-lowered-in-this-stage` | 4842 |
+| 110 | `fused-map-needs-captured-lambda` | 4778 |
+| 111 | `fused-filter-needs-captured-lambda` | 4782 |
+| 112 | `fused-reduce-needs-captured-lambda` | 4786 |
+| 113 | `malformed-comprehension` | 4826 |
+| 130 | `gpu-kernel-no-gpu-target-in-this-stage` | 4834 |
+| 140 | `dist-send-no-network-target-in-this-stage` | 4838 |
+| 141 | `dist-recv-no-network-target-in-this-stage` | 4842 |
+| any | `opcode-not-lowered-in-this-stage` | 4850 |
 
-Opcode 101 (`FAST_ADD_FLOAT`) is still a stub: the *unchecked* float add has no
-lowering, even though the checked opcode 10 path now does. Float comparisons are
-no longer fallbacks: 20/21/22/23/24/25 lower to `ucomisd` with unordered masking
-(see the runtime notes above), including numeric signed-zero equality.
+Opcode 101 (`FAST_ADD_FLOAT`) is no longer a fallback: it emits the same
+`addsd` sequence as the checked opcode 10 path, so the only difference between
+the two opcodes is the runtime tag check the optimizer claims to have elided.
+Float comparisons are no longer fallbacks either: 20/21/22/23/24/25 lower to
+`ucomisd` with unordered masking (see the runtime notes above), including
+numeric signed-zero equality. Nothing emits 101 yet — the optimizer is the
+component with the broken token API — so it is exercised only by hand-written
+IR in the tests.
 
 Note the tension: `null_str_concat` exists and works (verified with
 `println(s + "!")` → `hi!`), yet opcode 70 with a `concat` operand still reports
