@@ -151,6 +151,31 @@ fn scan_number(src: Text, start: Num) -> Array {
             text = text + ch;
             i = i + 1;
         } else {
+            // A fractional part begins only at a `.` that is followed by a
+            // digit. That keeps `..` (range) and `1.foo` (member access) intact.
+            if ch == "." {
+                if i + 1 < n {
+                    if is_digit(ORD(CHAR_AT(src, i + 1))) {
+                        text = text + ch;
+                        i = i + 1;
+                        let more = true;
+                        while more {
+                            if i < n {
+                                let d = CHAR_AT(src, i);
+                                if is_digit(ORD(d)) {
+                                    text = text + d;
+                                    i = i + 1;
+                                } else {
+                                    more = false;
+                                }
+                            } else {
+                                more = false;
+                            }
+                        }
+                        return [text, i];
+                    }
+                }
+            }
             return [text, i];
         }
     }

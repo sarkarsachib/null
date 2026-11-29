@@ -87,9 +87,9 @@ current tests would encode wrong behavior.
 
 ---
 
-## P0-2 — Float literals are broken in the bootstrap front end
+## P0-2 — Float literals were split by the number scanner (fixed)
 
-**Reproduction**
+**Original failure**
 
 ```null
 let x = 3.5;
@@ -109,16 +109,39 @@ IR   3  x   scalar
 UNSUPPORTED OP!!   exit=4
 ```
 
-**Root cause** — the bootstrap lexer tokenizes `3.5` as the integer `3` followed
-by `.5`, and the emitter reads `.5` as member access `get_member field=5`. The
-Python VM's lexer handles the float correctly (`println(x)` → `3.5`), so this is a
-bootstrap-lexer defect, not a language decision.
+**Original cause** — `scan_number` consumed digits only, so `3.5` became the
+integer `3` followed by `.5`, which the emitter read as member access
+`get_member field=5`.
 
-**Scope** — number lexing in `bootstrap/lexer.null` (or the emitter's number
-handler). The backend half is done: `FAST_ADD_FLOAT` (101) now lowers to `addsd`
-in `bootstrap/native.null` and reports `LOWERED 101 fast-add-float` instead of
-falling back. The lexer still splits `3.5` into `3` and `.5`, so floats must not
-appear in the advertised surface until that is fixed.
+**State now** — the scanner takes a fractional part at a `.` that is directly
+followed by a digit, which leaves `..` (range) and `1.foo` (member access)
+intact. Three copies exist because the front end is inlined per build:
+
+| Module | Role | Float scanning |
+| --- | --- | --- |
+| `bootstrap/emitter.null` | lexer + parser + IR, the copy both drivers link | yes |
+| `bootstrap/lexer.null` | standalone stage module, test/doc only | yes |
+| `bootstrap/parser.null` | standalone stage module, test/doc only | yes |
+
+Neither `bootstrap/link.null` nor `bootstrap/link_driver.null` includes the two
+standalone modules, so changing them does not require a relink or a seed
+rebuild; `emitter.null` is the copy that reaches generated code.
+
+**Verified**
+
+```
+$ ./bootstrap/nulldriver-seed /tmp/f.null /tmp/f
+LOWERED 0 FALLBACK 0
+built /tmp/f
+$ /tmp/f
+3.5
+```
+
+IR is `IR 1 3.5 scalar float`, and the constant loads from `.double` rodata.
+Tests: `tests/bootstrap/test_self_hosted_lexer.py` (float token plus the `..` and
+member-access guards), `tests/bootstrap/test_self_hosted_parser.py` (`NUM 3.5`),
+`tests/bootstrap/test_phase1_match_and_float.py` (backend lowering of float
+literals).
 
 ---
 
@@ -462,8 +485,8 @@ right.
 
 1. **P2-6** — hygiene. Trivial, unblocks clean diffs.
 2. ~~**P0-3, P0-4**~~ — done in Phase 2, along with P0-9 (token bit width).
-3. **P0-1, P0-2** — correctness bugs in the only pipeline that reaches machine
-   code.
+3. ~~**P0-1, P0-2**~~ — done: `match` branches correctly and float literals lex
+   and lower in `bootstrap/`.
 4. **P0-5** — the differential harness, which makes the remaining work verifiable.
 5. **P2-5, P2-2** — small independent fixes. (P1-6 and P1-8 are done.)
 6. **P1-1, P1-2/P1-4, P1-3** — design decisions, in that order.

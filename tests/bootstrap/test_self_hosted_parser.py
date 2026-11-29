@@ -132,3 +132,15 @@ def test_modern_forms_lower_to_the_documented_nodes(tmp_path, monkeypatch):
         "MODULE app::net",
     ):
         assert expected in outline, expected
+
+
+def test_self_hosted_parser_reads_float_literals(tmp_path, monkeypatch):
+    outline = _parse_program(tmp_path, monkeypatch, "let x = 3.5;\nprintln(x);\n")
+
+    assert outline == [
+        "PROGRAM",
+        "  LET x",
+        "    NUM 3.5",
+        "  PRINTLN",
+        "    IDENT x",
+    ]
