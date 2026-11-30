@@ -593,10 +593,16 @@ fn fast_partial(rows, i, regs, slot_names, sp, var_types) -> Array {
     if is_float_var(r0[2], var_types, slot_names) {
         return [];
     }
+    if is_str_var(r0[2], var_types, slot_names) {
+        return [];
+    }
     let off = TO_STRING(4096 + sp * 8);
     if r1[1] == 2 {
         let rb = reg_of(r1[2], regs, slot_names);
         if rb == "" {
+            return [];
+        }
+        if is_str_var(r1[2], var_types, slot_names) {
             return [];
         }
         if is_float_var(r1[2], var_types, slot_names) {
@@ -673,6 +679,17 @@ fn is_float_var(name, var_types, slot_names) -> Bool {
     let idx = index_of(slot_names, name);
     if idx < LEN(var_types) {
         return var_types[idx] == "float";
+    }
+    return false;
+}
+
+// A variable bound to a string holds a tagged pointer, so a fused integer
+// instruction would compute on the pointer bits instead of concatenating. Such
+// a window must fall through to the opcode path, which calls the string runtime.
+fn is_str_var(name, var_types, slot_names) -> Bool {
+    let idx = index_of(slot_names, name);
+    if idx < LEN(var_types) {
+        return var_types[idx] == "str";
     }
     return false;
 }
@@ -763,6 +780,9 @@ fn fast_pattern(rows, i, regs, slot_names, var_types) -> Array {
     if is_float_var(r0[2], var_types, slot_names) {
         return [];
     }
+    if is_str_var(r0[2], var_types, slot_names) {
+        return [];
+    }
     if r3[1] != 3 {
         return [];
     }
@@ -773,6 +793,9 @@ fn fast_pattern(rows, i, regs, slot_names, var_types) -> Array {
     if r1[1] == 2 {
         let rb = reg_of(r1[2], regs, slot_names);
         if rb == "" {
+            return [];
+        }
+        if is_str_var(r1[2], var_types, slot_names) {
             return [];
         }
         if is_float_var(r1[2], var_types, slot_names) {

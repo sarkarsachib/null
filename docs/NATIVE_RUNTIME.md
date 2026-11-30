@@ -175,6 +175,19 @@ returns -1/0/1 byte-wise, so a raw tagged pointer is never fed to `cmp`. The
 fused `fast_pattern` path (LOAD/LOAD/compare/BRANCH) bails out when either
 operand is a float variable, so a float branch never falls back to a raw `cmp`.
 
+Opcode 10 has the same split for `+`. Two string operands take the string arm
+(`null_dyn_add` → `null_str_concat`) and report `LOWERED 10 str-concat`; a float
+operand takes SSE2; otherwise it is an integer add. The register-fusion helpers
+(`fast_partial` and `fast_pattern`, which turn `LOAD a` / `LOAD b` / `ADD` into
+a bare `add` with `LOWERED reg-partial`) now refuse a window whose operand is a
+`str` variable via `is_str_var`. Without that guard the fused integer add ran
+before the opcode-10 arm saw the types, so `let a = "x"; let b = "y";
+println(a + b)` printed a pointer sum (`-9223182230935223806`) with
+`FALLBACK 0`. A `LOWERED reg-partial` row is the evidence fusion happened.
+
+A mixed `str + int` operand pair is still not routed: it emits no `LOWERED` row
+and prints an empty line. That is open work, not covered by the fusion guard.
+
 ## Failure behavior
 
 | Condition | Behavior | Exit code |

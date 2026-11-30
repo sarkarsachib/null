@@ -567,3 +567,41 @@ def test_float_negation_of_zero_sets_the_sign_bit(tmp_path, monkeypatch):
     )
     run, _ = _run_ir(tmp_path, monkeypatch, ir)
     assert run.stdout.strip() == "true"
+
+
+def test_string_variable_concat_lowers_to_the_string_runtime(tmp_path, monkeypatch):
+    # The defect: `fast_partial` fused LOAD/LOAD/ADD into a bare integer `add`,
+    # so two string variables printed a pointer sum instead of the joined text.
+    program = 'let a = "x"\nlet b = "y"\nprintln(a + b)\n'
+    run, report, _ = _native_stdout_and_report(tmp_path, monkeypatch, program)
+
+    assert "FALLBACK" not in report
+    assert "LOWERED 10 str-concat" in report
+    # the fused integer add is exactly what must not happen here
+    assert "LOWERED reg-partial" not in report
+    assert run.returncode == 0
+    assert run.stdout.strip() == "xy"
+
+
+def test_string_variable_concat_result_can_be_stored(tmp_path, monkeypatch):
+    # A concat that feeds a variable must still pick the string lowering; the
+    # destination slot holds the tagged pointer the runtime returned.
+    program = 'let a = "x"\nlet b = "y"\nlet c = a + b\nprintln(c)\n'
+    run, report, _ = _native_stdout_and_report(tmp_path, monkeypatch, program)
+
+    assert "FALLBACK" not in report
+    assert "LOWERED 10 str-concat" in report
+    assert run.returncode == 0
+    assert run.stdout.strip() == "xy"
+
+
+def test_integer_variable_add_still_fuses(tmp_path, monkeypatch):
+    # The string guard must not cost the integer fast path its register fusion.
+    program = "let a = 2\nlet b = 3\nprintln(a + b)\n"
+    run, report, _ = _native_stdout_and_report(tmp_path, monkeypatch, program)
+
+    assert "FALLBACK" not in report
+    assert "LOWERED reg-partial" in report
+    assert "LOWERED 10 str-concat" not in report
+    assert run.returncode == 0
+    assert run.stdout.strip() == "5"

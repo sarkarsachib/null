@@ -36,6 +36,50 @@ fixed and covered by `tests/test_compiler.py::TestEmitterOpcodes` and
 After the fixes: `pytest tests/test_compiler.py` → 13 passed,
 `pytest tests/test_integration.py` → 17 passed.
 
+## Resolved in Phase 3 (2026-11-30)
+
+| Item | Defect | Fix | Test |
+| --- | --- | --- | --- |
+| P0-10 | `a + b` on two string variables was fused into an integer `add` on the tagged pointers, printing a pointer sum instead of the joined text | `fast_partial` / `fast_pattern` refuse a window with a `str` variable operand, so opcode 10 reaches the string arm | `test_phase1_match_and_float.py` |
+
+### P0-10 — register fusion bypassed the string concat arm
+
+**Reproduction**
+
+```null
+let a = "x";
+let b = "y";
+println(a + b);
+```
+
+Before the fix this compiled with `FALLBACK 0` and printed
+`-9223182230935223806` — the integer sum of the two tagged pointers — on the
+native backend. No error was reported: the wrong answer arrived through a
+lowering that called itself successful.
+
+**Root cause** — not the type stack. `fast_partial` in `bootstrap/native.null`
+matched `LOAD a` / `LOAD b` / `ADD` and emitted a bare `add rax, r12`, reporting
+`LOWERED reg-partial`. That window is sound only for integers, and it ran before
+the opcode-10 arm could look at the operand types, so the string branch calling
+`null_dyn_add` / `null_str_concat` was never reached. A `LOWERED reg-partial`
+row in the report is the evidence that fusion happened.
+
+**Fix** — `is_str_var(name, var_types, slot_names)`, called from guards in both
+fusion helpers: `fast_partial` refuses when either operand register belongs to a
+`str` variable, and `fast_pattern` refuses the operator or either operand. The
+window then falls through to the opcode-10 path. The integer fast path keeps
+fusing: `2 + 3` still reports `LOWERED reg-partial`.
+
+**Verified** — `LOWERED 10 str-concat` with no `reg-partial`, printing `xy`;
+storing the result in a third variable also prints `xy`; two integer variables
+still print `5`.
+
+**Still broken** — a mixed `str + int`
+(`let a = "n="; let b = 2; println(a + b)`) emits no `LOWERED` row and prints an
+empty line. That is pre-existing and independent of the fusion guard: opcode 10
+has a lowering for a string operand *pair*, not for a string/int mix. Tracked as
+open work, not silently changed.
+
 ---
 
 ## P0-1 — `match` emits no branch, in both backends
