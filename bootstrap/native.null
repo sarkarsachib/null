@@ -912,6 +912,18 @@ fn has_float(types, sp: Num) -> Bool {
     return false;
 }
 
+// One of the two operands is a string. Used by `+` to keep a string operand out
+// of the SSE2 arm, which would convert its tagged pointer to a double.
+fn has_str(types, sp: Num) -> Bool {
+    if type_at(types, sp - 1) == "str" {
+        return true;
+    }
+    if type_at(types, sp - 2) == "str" {
+        return true;
+    }
+    return false;
+}
+
 // Load the two top operand slots as doubles: a slot already tagged `float` holds
 // raw double bits, anything else is an integer and needs cvtsi2sd. Shared by the
 // arithmetic and comparison sequences so both agree on operand order.
@@ -2133,6 +2145,99 @@ fn runtime_lines() -> Array {
         "  add rsp, 48",
         "  pop r12",
         "  pop rbx",
+        "  leave",
+        "  ret",
+        "",
+        "null_float_to_str:",
+        "  push rbp",
+        "  mov rbp, rsp",
+        "  sub rsp, 288",
+        "  movq xmm0, rdi",
+        "  xor r11d, r11d",
+        "  movq rax, xmm0",
+        "  test rax, rax",
+        "  jns .Lfts_pos",
+        "  mov r11, 1",
+        "  mov rdx, 0x8000000000000000",
+        "  xor rax, rdx",
+        "  movq xmm0, rax",
+        ".Lfts_pos:",
+        "  lea rdi, [rbp - 288]",
+        "  xor ecx, ecx",
+        "  test r11, r11",
+        "  jz .Lfts_nosign",
+        "  mov byte ptr [rdi], 45",
+        "  mov rcx, 1",
+        ".Lfts_nosign:",
+        "  cvttsd2si rax, xmm0",
+        "  cvtsi2sd xmm1, rax",
+        "  subsd xmm0, xmm1",
+        "  lea rsi, [rbp - 64]",
+        "  mov r8, rsi",
+        "  mov r9, 10",
+        ".Lfts_iloop:",
+        "  xor edx, edx",
+        "  div r9",
+        "  add dl, 48",
+        "  dec rsi",
+        "  mov byte ptr [rsi], dl",
+        "  test rax, rax",
+        "  jnz .Lfts_iloop",
+        "  mov rdx, r8",
+        "  sub rdx, rsi",
+        "  xor r10d, r10d",
+        ".Lfts_icopy:",
+        "  cmp r10, rdx",
+        "  jae .Lfts_intdone",
+        "  mov al, byte ptr [rsi + r10]",
+        "  mov byte ptr [rdi + rcx], al",
+        "  inc rcx",
+        "  inc r10",
+        "  jmp .Lfts_icopy",
+        ".Lfts_intdone:",
+        "  xorpd xmm2, xmm2",
+        "  ucomisd xmm0, xmm2",
+        "  jbe .Lfts_rounded",
+        "  mov byte ptr [rdi + rcx], 46",
+        "  inc rcx",
+        "  mov r10, 6",
+        "  movsd xmm3, qword ptr [rip + .Lf10]",
+        ".Lfts_floop:",
+        "  mulsd xmm0, xmm3",
+        "  cvttsd2si rax, xmm0",
+        "  cvtsi2sd xmm1, rax",
+        "  subsd xmm0, xmm1",
+        "  add al, 48",
+        "  mov byte ptr [rdi + rcx], al",
+        "  inc rcx",
+        "  dec r10",
+        "  jnz .Lfts_floop",
+        ".Lfts_trim:",
+        "  cmp rcx, 1",
+        "  jbe .Lfts_rounded",
+        "  mov al, byte ptr [rdi + rcx - 1]",
+        "  cmp al, 48",
+        "  jne .Lfts_rounded",
+        "  dec rcx",
+        "  jmp .Lfts_trim",
+        ".Lfts_rounded:",
+        "  mov al, byte ptr [rdi + rcx - 1]",
+        "  cmp al, 46",
+        "  jne .Lfts_copy",
+        "  dec rcx",
+        ".Lfts_copy:",
+        "  push rdi",
+        "  push rcx",
+        "  lea rdi, [rcx + 1]",
+        "  call malloc@PLT",
+        "  pop rcx",
+        "  pop rsi",
+        "  mov r8, rax",
+        "  mov rdi, r8",
+        "  rep movsb",
+        "  mov byte ptr [rdi], 0",
+        "  mov rax, r8",
+        "  bts rax, 62",
         "  leave",
         "  ret",
         "",
@@ -3731,6 +3836,38 @@ fn compile(rows) -> Array {
 
             if op == 10 {
                 let add_any = false;
+                // A float and a string: the SSE2 arm would cvtsi2sd the tagged
+                // string pointer and print a garbage double. Convert the float
+                // operand to a string first, then let null_dyn_add concatenate.
+                let float_str = false;
+                if has_float(types, sp) {
+                    if has_str(types, sp) {
+                        float_str = true;
+                    }
+                }
+                if float_str {
+                    if type_at(types, sp - 2) == "float" {
+                        out = APPEND(out, "  mov rdi, qword ptr [rbp - " + TO_STRING(4096 + (sp - 2) * 8) + "]");
+                        out = APPEND(out, "  call null_float_to_str");
+                        out = APPEND(out, "  mov qword ptr [rbp - " + TO_STRING(4096 + (sp - 2) * 8) + "], rax");
+                        types = replace_at(types, LEN(types) - 2, "str");
+                    } else {
+                        if type_at(types, sp - 1) == "float" {
+                            out = APPEND(out, "  mov rdi, qword ptr [rbp - " + TO_STRING(4096 + (sp - 1) * 8) + "]");
+                            out = APPEND(out, "  call null_float_to_str");
+                            out = APPEND(out, "  mov qword ptr [rbp - " + TO_STRING(4096 + (sp - 1) * 8) + "], rax");
+                            types = replace_at(types, LEN(types) - 1, "str");
+                        }
+                    }
+                    out = APPEND(out, "  mov rdi, qword ptr [rbp - " + TO_STRING(4096 + (sp - 2) * 8) + "]");
+                    out = APPEND(out, "  mov rsi, qword ptr [rbp - " + TO_STRING(4096 + (sp - 1) * 8) + "]");
+                    out = APPEND(out, "  call null_dyn_add");
+                    out = APPEND(out, "  mov qword ptr [rbp - " + TO_STRING(4096 + (sp - 2) * 8) + "], rax");
+                    types = drop_last(types);
+                    types = set_top(types, "any");
+                    sp = sp - 1;
+                    report = APPEND(report, "LOWERED 10 dyn-add");
+                } else {
                 if has_float(types, sp) {
                     out = cat(out, float_arith_sequence("addsd", types, sp, i));
                     types = drop_last(types);
@@ -3789,6 +3926,7 @@ fn compile(rows) -> Array {
                     out = APPEND(out, "  add qword ptr [rbp - " + TO_STRING(4096 + (sp - 2) * 8) + "], rax");
                     types = drop_last(types);
                     sp = sp - 1;
+                }
                 }
                 }
                 }

@@ -192,6 +192,18 @@ concatenates. That arm reports `LOWERED 10 dyn-add` and leaves the slot typed
 operands are the two `str` arms plus the `any` arm already present; a window
 with a `str` variable never reaches the fused integer add.
 
+A float paired with a string is the fourth case. The float slot holds raw double
+bits with no runtime tag, so `null_dyn_add` cannot recognise it and the SSE2 arm
+would run `cvtsi2sd` on the tagged string pointer, printing a pointer-derived
+double that changes with ASLR. `has_str` mirrors `has_float`, and the opcode-10
+arm tests both: a float/string pair calls `null_float_to_str`, which formats the
+double from its bits into a `malloc`'d tagged string (same six fractional digits
+and trailing-zero trim as `null_print_f64`), stores it back in the float's slot,
+rewrites that slot's type to `str`, then calls `null_dyn_add`. It reports
+`LOWERED 10 dyn-add`. Either operand order works (`1.5 + "x"` → `1.5x`,
+`"x" + 1.5` → `x1.5`); float/float, float/integer and integer pairs still take
+the SSE2 arm.
+
 ## Failure behavior
 
 | Condition | Behavior | Exit code |

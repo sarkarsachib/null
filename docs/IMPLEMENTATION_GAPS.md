@@ -42,6 +42,7 @@ After the fixes: `pytest tests/test_compiler.py` → 13 passed,
 | --- | --- | --- | --- |
 | P0-10 | `a + b` on two string variables was fused into an integer `add` on the tagged pointers, printing a pointer sum instead of the joined text | `fast_partial` / `fast_pattern` refuse a window with a `str` variable operand, so opcode 10 reaches the string arm | `test_phase1_match_and_float.py` |
 | P0-11 | `a + b` with one string and one integer operand took the integer `add`, printed an empty line and reported no `LOWERED` row | opcode 10 routes a mixed string operand pair to `null_dyn_add`, which converts the integer and concatenates | `test_phase1_match_and_float.py` |
+| P0-12 | `a + b` with one float and one string operand took the SSE2 float arm, converted the tagged string pointer to a double and printed an ASLR-dependent number | opcode 10 detects a float/string pair, converts the float slot with `null_float_to_str`, then calls `null_dyn_add` | `test_phase1_match_and_float.py` |
 
 ### P0-10 — register fusion bypassed the string concat arm
 
@@ -108,6 +109,44 @@ the direct concat arm.
 prints `2 items`, so operand order does not matter; two string variables still
 report `LOWERED 10 str-concat`; two integer variables still fuse to
 `LOWERED reg-partial` and print the sum.
+
+### P0-12 — opcode 10 sent a float/string pair through the SSE2 arm
+
+**Reproduction**
+
+```null
+let a = 1.5;
+let b = "x";
+println(a + b);
+```
+
+Before the fix this compiled with `FALLBACK 0` and reported
+`LOWERED 10 float-add`. The generated code ran `cvtsi2sd` on the tagged string
+pointer, so the printed value was a pointer-derived double
+(`4611780705135841280`) that changed between runs as ASLR moved the string. The
+same happened for `"x" + 1.5`: the string sat in the low slot and was still
+loaded as an integer.
+
+**Root cause** — `has_float` was checked before any string test in the opcode-10
+arm, so one float operand claimed the pair for the SSE2 sequence regardless of
+what the other operand held. The float slot holds raw double bits with no runtime
+tag (tags are 0 int, 1 str, 2 ptr), so `null_dyn_add` cannot recognise a float at
+run time; the decision has to be made in the backend while the type stack still
+knows the operand is `float`.
+
+**Fix** — a new `has_str` helper mirrors `has_float`, and the opcode-10 arm tests
+both: a float/string pair is taken out of the SSE2 path and handled by
+`null_float_to_str`, which formats the double from the raw bits (the same six
+fractional digits and trailing-zero trim as `null_print_f64`) into a `malloc`'d,
+tagged string, then stored back in the float's slot with the stack type rewritten
+to `str`. `null_dyn_add` then sees two tagged strings and concatenates. It
+reports `LOWERED 10 dyn-add`. Float/float and pure integer pairs, and a float
+with an integer, still take the SSE2 arm.
+
+**Verified** — `1.5 + "x"` prints `1.5x` and `"x" + 1.5` prints `x1.5`, both with
+`LOWERED 10 dyn-add` and no `float-add` row, through the native driver and through
+the rebuilt seed; the string is not ASLR-dependent any more. String/string and
+string/integer pairs keep their previous lowerings.
 
 ---
 

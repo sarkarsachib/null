@@ -632,3 +632,30 @@ def test_integer_variable_add_still_fuses(tmp_path, monkeypatch):
     assert "LOWERED 10 str-concat" not in report
     assert run.returncode == 0
     assert run.stdout.strip() == "5"
+
+
+def test_float_first_mixed_concat_converts_the_float(tmp_path, monkeypatch):
+    # A float and a string: the SSE2 arm would cvtsi2sd the tagged string
+    # pointer and print an ASLR-dependent double. The float operand has to be
+    # converted on the dynamic-add path, then concatenated as text.
+    program = 'let a = 1.5\nlet b = "x"\nprintln(a + b)\n'
+    run, report, _ = _native_stdout_and_report(tmp_path, monkeypatch, program)
+
+    assert "FALLBACK" not in report
+    assert "LOWERED 10 dyn-add" in report
+    assert "float-add" not in report
+    assert run.returncode == 0
+    assert run.stdout.strip() == "1.5x"
+
+
+def test_string_first_mixed_float_concat_converts_the_float(tmp_path, monkeypatch):
+    # Operand order must not matter: whichever slot holds the float is the one
+    # converted to text before null_dyn_add sees the pair.
+    program = 'let a = "x"\nlet b = 1.5\nprintln(a + b)\n'
+    run, report, _ = _native_stdout_and_report(tmp_path, monkeypatch, program)
+
+    assert "FALLBACK" not in report
+    assert "LOWERED 10 dyn-add" in report
+    assert "float-add" not in report
+    assert run.returncode == 0
+    assert run.stdout.strip() == "x1.5"
