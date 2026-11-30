@@ -595,6 +595,33 @@ def test_string_variable_concat_result_can_be_stored(tmp_path, monkeypatch):
     assert run.stdout.strip() == "xy"
 
 
+def test_mixed_string_and_integer_concat_uses_the_dynamic_add(tmp_path, monkeypatch):
+    # Opcode 10 only had a lowering for a string/string pair, so one string and
+    # one integer operand took the integer add and printed nothing (the pointer
+    # plus 2 was not a string). The mixed pair must reach null_dyn_add, which
+    # converts the integer and concatenates.
+    program = 'let a = "n="\nlet b = 2\nprintln(a + b)\n'
+    run, report, _ = _native_stdout_and_report(tmp_path, monkeypatch, program)
+
+    assert "FALLBACK" not in report
+    assert "LOWERED 10 dyn-add" in report
+    assert "LOWERED 10 str-concat" not in report
+    assert run.returncode == 0
+    assert run.stdout.strip() == "n=2"
+
+
+def test_integer_first_mixed_concat_uses_the_dynamic_add(tmp_path, monkeypatch):
+    # The operand order must not matter: null_dyn_add converts whichever side is
+    # an integer. This keeps the two string arms from depending on one layout.
+    program = 'let a = 2\nlet b = " items"\nprintln(a + b)\n'
+    run, report, _ = _native_stdout_and_report(tmp_path, monkeypatch, program)
+
+    assert "FALLBACK" not in report
+    assert "LOWERED 10 dyn-add" in report
+    assert run.returncode == 0
+    assert run.stdout.strip() == "2 items"
+
+
 def test_integer_variable_add_still_fuses(tmp_path, monkeypatch):
     # The string guard must not cost the integer fast path its register fusion.
     program = "let a = 2\nlet b = 3\nprintln(a + b)\n"

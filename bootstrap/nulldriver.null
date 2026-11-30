@@ -6685,6 +6685,19 @@ fn compile(rows) -> Array {
                         }
                     }
                 }
+                // One string and one integer operand: neither the string-pair
+                // arm nor the integer add is right, so let null_dyn_add convert
+                // the integer and concatenate. A float operand was already
+                // handled by has_float above.
+                if add_any == false {
+                    if add_str == false {
+                        if LEN(types) >= 2 {
+                            if types[LEN(types) - 2] == "str" || types[LEN(types) - 1] == "str" {
+                                add_any = true;
+                            }
+                        }
+                    }
+                }
                 if add_any {
                     out = APPEND(out, "  mov rdi, qword ptr [rbp - " + TO_STRING(4096 + (sp - 2) * 8) + "]");
                     out = APPEND(out, "  mov rsi, qword ptr [rbp - " + TO_STRING(4096 + (sp - 1) * 8) + "]");

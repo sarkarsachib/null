@@ -41,6 +41,7 @@ After the fixes: `pytest tests/test_compiler.py` → 13 passed,
 | Item | Defect | Fix | Test |
 | --- | --- | --- | --- |
 | P0-10 | `a + b` on two string variables was fused into an integer `add` on the tagged pointers, printing a pointer sum instead of the joined text | `fast_partial` / `fast_pattern` refuse a window with a `str` variable operand, so opcode 10 reaches the string arm | `test_phase1_match_and_float.py` |
+| P0-11 | `a + b` with one string and one integer operand took the integer `add`, printed an empty line and reported no `LOWERED` row | opcode 10 routes a mixed string operand pair to `null_dyn_add`, which converts the integer and concatenates | `test_phase1_match_and_float.py` |
 
 ### P0-10 — register fusion bypassed the string concat arm
 
@@ -74,11 +75,39 @@ fusing: `2 + 3` still reports `LOWERED reg-partial`.
 storing the result in a third variable also prints `xy`; two integer variables
 still print `5`.
 
-**Still broken** — a mixed `str + int`
-(`let a = "n="; let b = 2; println(a + b)`) emits no `LOWERED` row and prints an
-empty line. That is pre-existing and independent of the fusion guard: opcode 10
-has a lowering for a string operand *pair*, not for a string/int mix. Tracked as
-open work, not silently changed.
+**Follow-up** — the mixed `str + int` case was a separate gap and is fixed as
+P0-11 below; it was not caused by the fusion guard.
+
+### P0-11 — opcode 10 had no arm for a mixed string/integer operand pair
+
+**Reproduction**
+
+```null
+let a = "n=";
+let b = 2;
+println(a + b);
+```
+
+Before the fix this compiled with `FALLBACK 0`, emitted no `LOWERED` row for the
+add, and printed a single empty line.
+
+**Root cause** — the opcode-10 arm in `bootstrap/native.null` only recognised
+three cases: an `any` operand (`add_any`, dynamic add), a `str`/`str` pair
+(`add_str`, `null_str_concat`), and everything else as an integer add. A
+`str`/`int` pair matched only the last case, so the tagged string pointer plus 2
+was treated as a number and the next print read it as a non-string.
+
+**Fix** — after the string-pair test, a second check sets `add_any` when either
+top operand is `str`. That routes the mixed pair to `null_dyn_add`, which tests
+the 2-bit tag on each side, converts the integer with `null_int_to_str` and calls
+`null_str_concat`. It reports `LOWERED 10 dyn-add` and leaves the slot `any`. A
+float operand still takes the SSE2 arm first, and a `str`/`str` pair still takes
+the direct concat arm.
+
+**Verified** — `"n=" + 2` prints `n=2` with `LOWERED 10 dyn-add`; `2 + " items"`
+prints `2 items`, so operand order does not matter; two string variables still
+report `LOWERED 10 str-concat`; two integer variables still fuse to
+`LOWERED reg-partial` and print the sum.
 
 ---
 
